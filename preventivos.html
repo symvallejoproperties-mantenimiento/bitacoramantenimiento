@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#e55c00">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Preventivos · Bitácora VP</title>
+  <script>if(location.protocol==='file:')location.replace('http://127.0.0.1:8769/preventivos.html?preview=1&source=file')</script>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/components.css">
+  <link rel="stylesheet" href="css/preventivos.css?v=3">
+  <script defer src="js/app-shell.js?v=6"></script>
+</head>
+<body class="folder-index">
+  <header class="preventive-topbar">
+    <a class="preventive-brand" href="./"><img src="assets/logo/mantenimiento-icon.jpg" alt=""><span><strong>Bitácora Digital</strong><small>Programa preventivo</small></span></a>
+    <nav><a href="./">Inicio</a><a href="captura">Trabajos</a><a href="vip">VIP</a><a class="active" href="preventivos">Preventivos</a><a href="admin">Administración</a></nav>
+    <button class="notification-button" id="notificationButton" type="button" aria-label="Tareas asignadas">●<span id="notificationCount">0</span></button>
+    <button class="btn ghost" data-logout>Salir</button>
+  </header>
+
+  <main class="preventive-shell">
+    <div class="preview-banner hidden" id="previewBanner"><strong>Vista de simulación</strong><span>Estos datos son ejemplos locales y no afectan la Bitácora.</span></div>
+    <section class="hero-panel">
+      <div><span class="eyebrow">Mantenimiento programado</span><h1 id="preventiveHeroTitle">Preventivos</h1><p id="preventiveHeroCopy">Asigna, ejecuta y consulta las tareas de cada predio en un solo lugar.</p></div>
+      <div class="hero-actions"><button class="btn" id="backToProperties">← Mis predios</button><button class="btn primary big" id="newTask">＋ Asignar tarea</button></div>
+    </section>
+
+    <section class="module-actions" aria-label="Acciones de Preventivos">
+      <button type="button" data-module-action="assign"><span>＋</span><strong>Programar tarea</strong><small>Asignar responsable, actividades y fechas</small></button>
+      <button type="button" data-module-action="board"><span>▦</span><strong>Tablero de seguimiento</strong><small>Vista por estados tipo Monday</small></button>
+      <button type="button" data-module-action="calendar"><span>□</span><strong>Calendario</strong><small>Programación y fechas de término</small></button>
+      <button type="button" data-module-action="reports"><span>▥</span><strong>Reportes</strong><small>Resultados por mes, día o año</small></button>
+    </section>
+
+    <section class="summary-grid" aria-label="Resumen">
+      <article><span>Programadas</span><strong id="countScheduled">0</strong></article>
+      <article><span>Pendientes</span><strong id="countPending">0</strong></article>
+      <article><span>En proceso</span><strong id="countProgress">0</strong></article>
+      <article><span>Validadas por Arq.</span><strong id="countDone">0</strong></article>
+    </section>
+
+    <section class="toolbar-card">
+      <label class="search-field"><span>Buscar</span><input id="searchPreventive" type="search" placeholder="Predio, cliente o actividad"></label>
+      <label><span>Estado</span><select id="statusFilter"><option value="">Todos</option><option>Programado</option><option>Pendiente</option><option>En proceso</option><option>Terminado</option><option value="Realizado">Validado por Arq.</option><option>No aplica</option></select></label>
+      <label><span>Encargado</span><select id="assigneeFilter"><option value="">Todos</option></select></label>
+      <label><span>Periodo</span><select id="periodFilter"><option value="month">Mes</option><option value="day">Día</option><option value="year">Año</option><option value="all">Todo</option></select></label>
+      <label><span id="periodValueLabel">Mes</span><input id="monthFilter" type="month"></label>
+      <button class="btn" id="clearPreventiveFilters">Limpiar</button>
+    </section>
+
+    <section id="propertyView" class="property-index-card"><div class="property-index-head"><div><h2>Mis predios</h2><p id="propertyCount">0 propiedades registradas</p></div><button class="btn primary big" id="newPreventiveProperty">＋ Nuevo predio</button></div><label class="property-index-search"><span class="sr-only">Buscar propiedad</span><input id="propertySearch" type="search" placeholder="Buscar propiedad..."></label><div class="property-grid" id="propertyGrid"></div></section>
+    <section id="boardView" class="hidden"><div class="section-heading"><div><h2>Tablero de tareas</h2><p>Seguimiento operativo por estado.</p></div></div><div class="board" id="preventiveBoard"></div></section>
+    <section id="calendarView" class="hidden"><div class="section-heading"><div><h2>Calendario preventivo</h2><p>Consulta la programación y los vencimientos del mes.</p></div><strong id="calendarTitle"></strong></div><article class="today-activities" id="todayActivities"></article><div class="calendar" id="preventiveCalendar"></div></section>
+    <section id="reportsView" class="hidden"><div class="section-heading"><div><h2>Reporte de cumplimiento</h2><p>Resumen del programa preventivo según los filtros seleccionados.</p></div><button class="btn" id="printPreventiveReport">Guardar / imprimir reporte</button></div><div class="report-summary" id="preventiveReportSummary"></div><article class="report-table-card"><table><thead><tr><th>Periodo</th><th>Programadas</th><th>Pendientes</th><th>En proceso</th><th>Terminadas</th><th>Validadas por Arq.</th><th>Con evidencia</th><th>Cumplimiento</th></tr></thead><tbody id="preventiveReportRows"></tbody></table></article><div class="section-heading delivery-list-heading"><div><h2>Reportes de entrega</h2><p>Vista previa de las tareas terminadas y validadas por la arquitecta.</p></div><span id="deliveryReportCount"></span></div><div id="deliveryReportList" class="delivery-report-list"></div></section>
+  </main>
+
+  <dialog id="propertyDialog" class="preventive-dialog wide property-workspace-dialog"><form method="dialog" class="dialog-head"><div><span class="eyebrow">Mantenimiento programado</span><h2 id="propertyTitle">Predio</h2><p id="propertyMeta"></p></div><button class="close-dialog" aria-label="Cerrar">×</button></form><div class="property-module-actions"><button data-property-action="assign"><span>＋</span><strong>Programar tarea</strong><small>Responsable, actividades y fechas</small></button><button data-property-action="board"><span>▦</span><strong>Tablero de seguimiento</strong><small>Vista por estados</small></button><button data-property-action="calendar"><span>□</span><strong>Calendario</strong><small>Programación y vencimientos</small></button><button data-property-action="reports"><span>▥</span><strong>Reportes</strong><small>Resultados del predio</small></button></div><div class="property-progress"><div><strong id="propertyProgressText">0%</strong><span>Avance validado</span></div><div class="progress-track"><i id="propertyProgressBar"></i></div><button class="btn primary" id="newTaskInProperty">＋ Nueva tarea</button></div><div id="propertyTasks" class="task-list"></div></dialog>
+  <dialog id="preventivePasswordDialog" class="preventive-dialog access-dialog"><form id="preventivePasswordForm"><div class="dialog-head"><div><span class="eyebrow">Acceso protegido al predio</span><h2 id="preventiveAccessTitle">Abrir predio</h2><p>Ingresa el usuario y la contraseña de Preventivos autorizados para esta carpeta.</p></div><button type="button" class="close-dialog" id="closePreventiveAccess" aria-label="Cerrar">×</button></div><div class="access-credentials"><label><span>Usuario</span><input id="preventiveAccessUser" autocomplete="username" required placeholder="Usuario"></label><label><span>Contraseña</span><input id="preventiveAccessPassword" type="password" autocomplete="current-password" required placeholder="••••••••"></label></div><p id="preventiveAccessError" class="access-error hidden">El usuario, la contraseña o el acceso al predio no son correctos.</p><footer class="dialog-actions"><button type="button" class="btn" id="cancelPreventiveAccess">Cancelar</button><button class="btn primary big">Ingresar al predio</button></footer></form></dialog>
+
+  <dialog id="taskDialog" class="preventive-dialog wide">
+    <form id="taskForm" novalidate>
+      <div class="dialog-head"><div><span class="eyebrow">Asignación preventiva</span><h2 id="taskDialogTitle">Nueva tarea</h2><p>Los campos con * son necesarios.</p></div><button type="button" class="close-dialog" data-close-task aria-label="Cerrar">×</button></div>
+      <div class="form-grid">
+        <label><span>Predio</span><input name="property" id="taskProperty" readonly></label>
+        <label><span>Espacio</span><select name="space" id="taskSpace"></select></label>
+        <label><span>Responsable de la cuadrilla</span><input name="assignee" id="taskAssignee" readonly></label>
+        <label><span>Responsable del servicio</span><input name="serviceResponsible" id="taskServiceResponsible" readonly></label>
+        <label><span>Tipo de mantenimiento</span><input value="Preventivo" readonly></label>
+        <label><span>Fecha programada *</span><input name="scheduledDate" type="date" required></label>
+        <label><span>Fecha límite *</span><input name="dueDate" type="date" required></label>
+        <label class="full"><span>Descripción general del servicio *</span><textarea name="description" rows="3" required placeholder="Explica brevemente qué debe realizarse"></textarea></label>
+      </div>
+      <fieldset class="activity-picker"><legend>Actividades a realizar *</legend><div class="activity-tools"><input id="activitySearch" type="search" placeholder="Buscar actividad del PAM"><button type="button" class="btn" id="customActivity">＋ Otra actividad</button></div><div id="activityOptions"></div></fieldset>
+      <label class="full"><span>Observaciones de la asignación</span><textarea name="assignmentNotes" rows="2" placeholder="Indicaciones importantes para el encargado"></textarea></label>
+      <p id="assignmentStatus" class="assignment-status hidden" role="status" aria-live="polite"></p>
+      <footer class="dialog-actions"><button type="button" class="btn" data-close-task>Cancelar</button><button type="submit" class="btn primary big" id="saveAssignmentButton">Guardar y asignar</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="executeDialog" class="preventive-dialog wide"><div class="dialog-head"><div><span class="eyebrow">Ejecución de tarea</span><h2 id="executeTitle">Tarea preventiva</h2><p id="executeMeta"></p></div><button class="close-dialog" data-close-execute aria-label="Cerrar">×</button></div><div id="executeContent"></div></dialog>
+  <dialog id="notificationDialog" class="preventive-dialog notification-dialog"><div class="dialog-head"><div><span class="eyebrow">Avisos de operación</span><h2>Notificaciones</h2><p>Tareas asignadas, vencimientos y autorizaciones.</p></div><button class="close-dialog" id="closeNotifications" aria-label="Cerrar">×</button></div><div class="notification-tools"><button class="btn primary" id="enableDeviceNotifications" type="button">Activar avisos en este dispositivo</button><small id="notificationPermissionText"></small></div><div id="notificationList" class="notification-list"></div></dialog>
+  <dialog id="deliveryReportDialog" class="report-preview-dialog"><div class="report-preview-actions"><strong>Vista del reporte de entrega</strong><div><button class="btn primary" id="printDeliveryReport">Guardar / imprimir PDF</button><button class="btn" id="closeDeliveryReport">Cerrar</button></div></div><div class="report-preview-scroll"><article id="deliveryReportBody" class="delivery-report-sheet"></article></div></dialog>
+  <div id="toast" class="toast"></div>
+  <script type="module" src="js/preventivos.js?v=21"></script>
+</body>
+</html>
