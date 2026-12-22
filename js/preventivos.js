@@ -1,0 +1,260 @@
+import {DB} from './storage.js?v=12';
+import {requireAuth} from './auth.js?v=5';
+import {$,$$,esc,fmtDate,uid} from './utils.js';
+import {signature} from './signature.js';
+import {compress} from './camera.js?v=2';
+
+const INVENTORY_URL='/api/disponibilidades';
+const INVENTORY_FALLBACK='data/disponibilidades-inventory.json';
+const VERIFIED_CREW_LEADERS={MALTA:'Alejandro'};
+const SERVICE_RESPONSIBLE='Arq. Cristina Sosa';
+const OFFICIAL_PREVENTIVE_PROPERTIES=['ACEITES','ALCE PARK','ARTECOLA','AUDI','AV TORRES','BUENAVISTA PARK','CAME','CEVA','CLAVEL','COACALCO PARK','CORONA','CUAUTITLAN MASTER PARK','DIESEL PARK','DOCTOR VALENZUELA','GUADALUPANA PARK','ENDERA','HOLOPHANE','HORACIO','INDEPENDENCIA 1','INDEPENDENCIA 2','IPM','IPM NUEVO VALLE','IZTAPALAPA','KIWI','MALTA','MARLUX','MASARYK','MOLINA PARK','MOLINA PARK 2','MONTEVIDEO 181','MONTEVIDEO 213','MONTEVIDEO 636','MORESA 1','MORESA 2','MYLSA','NICOLAS SAN JUAN','NIZA','NORTE 45','PARQUES PLAZA NUEVO POLANCO','PASAJE FERRERIA','PEASA','PIK QUERETARO','PLAZA DEL CATALOGO','PLAZA DEL MOLINO','PLAZA TLALNEPANTLA','POCHTECA','POTOSINOS','PROARCE','QUIMIR PARK','RIO LERMA','SANTA LUCIA','STANHOME','TRANSPORTES MONTERREY','UTP TEXTIL'];
+const today=()=>new Date().toISOString().slice(0,10);
+const normalize=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toUpperCase();
+const statusClass=value=>`status-${normalize(value).toLowerCase().replace(/\s+/g,'-')}`;
+const statusLabel=value=>value==='Realizado'?'Validado por Arq.':value;
+const isDone=task=>['Realizado','No aplica'].includes(task.status);
+let session,inventory=[],template={activities:[]},selectedProperty='',editingTask=null,currentTask=null,view='properties',previewMode=false,folderIdentity=null;
+const canAssign=()=>session&&(session.rol==='admin'||normalize(session.nombre).includes('CRISTINA'));
+const currentUser=()=>DB.users().find(user=>user.id===session?.id)||session||{};
+function preventiveAccess(){const configured=currentUser().preventiveAccess;if(configured)return configured;return{enabled:previewMode,allProperties:previewMode,properties:[],password:''}}
+function userCanAccessProperty(user,name){if(!user?.activo)return false;if(user.rol==='admin')return true;const access=user.preventiveAccess;return Boolean(access?.enabled&&(access.allProperties||(access.properties||[]).some(property=>normalize(property)===normalize(name))))}
+
+function notify(message,type='ok'){
+  const node=$('#toast');node.textContent=message;node.className=`toast show ${type}`;
+  clearTimeout(notify.timer);notify.timer=setTimeout(()=>node.className='toast',3200);
+}
+
+async function loadInventory(){
+  try{
+    const response=await fetch(INVENTORY_URL,{cache:'no-store',signal:AbortSignal.timeout(12000)});
+    if(!response.ok)throw new Error('Catálogo no disponible');
+    inventory=await response.json();localStorage.setItem('vp_availability_inventory',JSON.stringify(inventory));
+  }catch(error){try{const fallback=await fetch(INVENTORY_FALLBACK,{cache:'no-store'});if(!fallback.ok)throw new Error('Respaldo no disponible');inventory=await fallback.json()}catch{inventory=DB.read('vp_availability_inventory',[])}console.warn('Usando respaldo local de Disponibilidades.',error)}
+  if(inventory.length)localStorage.setItem('vp_availability_inventory',JSON.stringify(inventory));
+  const known=new Map(inventory.map(property=>[normalize(property.name),property]));
+  OFFICIAL_PREVENTIVE_PROPERTIES.forEach((name,index)=>{if(!known.has(normalize(name))){const property={id:`preventive-${index}`,name,address:'',spaces:[],source:'VP_CHECKLIST'};inventory.push(property);known.set(normalize(name),property)}});
+  DB.properties().forEach((name,index)=>{if(!known.has(normalize(name)))inventory.push({id:`local-${index}`,name,address:'',spaces:[]})});
+  inventory.sort((a,b)=>a.name.localeCompare(b.name,'es'));
+}
+
+function assignees(){
+  const settings=DB.settings(),names=[...(settings.responsibles||[]),...DB.users().filter(user=>user.activo&&user.rol==='encargado').map(user=>user.nombre),...(settings.crews||[]).map(crew=>crew.leader),...(settings.crewWorkers||[]).map(worker=>worker.name)];
+  return [...new Set(names.map(name=>String(name||'').trim()).filter(name=>name&&name!=='Contratista'&&!/^sharon$/i.test(name)&&normalize(name)!=='VERONICA'))].sort((a,b)=>a.localeCompare(b,'es'));
+}
+function crewForProperty(name){const crew=(DB.settings().crews||[]).find(item=>normalize(item.property)===normalize(name)&&item.active!==false);if(crew)return crew;const leader=VERIFIED_CREW_LEADERS[normalize(name)];return leader?{property:name,leader,workerIds:[],active:true}:null}
+function assigneesForProperty(name){
+  const settings=DB.settings(),crew=crewForProperty(name);if(!crew)return assignees();
+  const workers=(crew.workerIds||[]).map(id=>(settings.crewWorkers||[]).find(worker=>worker.id===id)?.name).filter(Boolean);
+  return [...new Set([crew.leader,...workers].filter(Boolean))];
+}
+function tasks(){return DB.preventiveTasks()}
+async function syncOpenTaskAssignees({cloud=false}={}){
+  const openStatuses=new Set(['Programado','Pendiente','En proceso']),current=tasks();let changed=false;
+  const updated=current.map(task=>{if(!openStatuses.has(task.status))return task;const leader=crewForProperty(task.property)?.leader?.trim();if(!leader||(normalize(leader)===normalize(task.assignee)&&task.serviceResponsible===SERVICE_RESPONSIBLE))return task;changed=true;return{...task,assignee:leader,serviceResponsible:SERVICE_RESPONSIBLE,updatedAt:new Date().toISOString(),history:[...(task.history||[]),{action:`Encargado actualizado desde Cuadrillas: ${leader}`,at:new Date().toISOString(),by:'Sincronización de Cuadrillas'}]}});
+  if(!changed)return false;DB.write(DB.keys.preventives,updated,{sync:false});if(cloud)DB.syncState(DB.keys.preventives,updated).catch(error=>DB.setOffline(error));return true;
+}
+function propertyFor(name){return inventory.find(item=>normalize(item.name)===normalize(name))||{name,spaces:[]}}
+function spacesForProperty(name){return (propertyFor(name).spaces||[]).map((space,index)=>{const spaceName=String(space.name||`${space.type||'Bodega'} ${index+1}`).trim(),client=String(space.client||'').trim(),available=space.status==='available'||!client||normalize(client)==='DISPONIBLE';return{...space,spaceName,client:available?'':client,label:`${spaceName} · ${available?'Disponible':client}`}})}
+function taskActivities(task){return task.activities||[]}
+function percentForProperty(name){const list=tasks().filter(task=>normalize(task.property)===normalize(name));return list.length?Math.round(list.filter(isDone).length/list.length*100):0}
+function notificationTasks(){
+  const now=today(),soon=new Date(Date.now()+2*86400000).toISOString().slice(0,10);
+  if(!selectedProperty)return [];
+  return tasks().filter(task=>{if(normalize(task.property)!==normalize(selectedProperty)||isDone(task))return false;if(canAssign())return task.status==='Terminado'||task.dueDate<now||task.dueDate<=soon;return normalize(task.assignee)===normalize(session.nombre)}).sort((a,b)=>String(a.dueDate).localeCompare(String(b.dueDate)));
+}
+
+function filteredTasks(){
+  const query=normalize($('#searchPreventive').value),status=$('#statusFilter').value,assignee=$('#assigneeFilter').value,period=$('#periodFilter').value,periodValue=$('#monthFilter').value;
+  const matchesPeriod=task=>{if(period==='all'||!periodValue)return true;const dates=[task.scheduledDate,task.dueDate].filter(Boolean);if(period==='day')return dates.includes(periodValue);return dates.some(date=>String(date).startsWith(periodValue))};
+  return tasks().filter(task=>(!selectedProperty||normalize(task.property)===normalize(selectedProperty))&&(!query||normalize([task.property,task.client,task.space,task.description,...taskActivities(task).map(item=>item.label)].join(' ')).includes(query))&&(!status||task.status===status)&&(!assignee||normalize(task.assignee)===normalize(assignee))&&matchesPeriod(task));
+}
+
+function render(){
+  const all=filteredTasks();
+  $('#countScheduled').textContent=all.filter(task=>task.status==='Programado').length;
+  $('#countPending').textContent=all.filter(task=>task.status==='Pendiente').length;
+  $('#countProgress').textContent=all.filter(task=>task.status==='En proceso'||task.status==='Terminado').length;
+  $('#countDone').textContent=all.filter(isDone).length;
+  const alerts=notificationTasks();$('#notificationCount').textContent=alerts.length;renderNotifications(alerts);
+  renderProperties();renderBoard();renderCalendar();renderReports();
+}
+
+function renderProperties(){
+  const list=filteredTasks(),query=normalize($('#propertySearch')?.value||'');
+  const properties=inventory.filter(property=>(OFFICIAL_PREVENTIVE_PROPERTIES.includes(property.name)||property.source==='Configuración')&&(!query||normalize(property.name).includes(query)||list.some(task=>normalize(task.property)===normalize(property.name))));
+  $('#propertyCount').textContent=`${properties.length} ${properties.length===1?'propiedad registrada':'propiedades registradas'}`;
+  $('#propertyGrid').innerHTML=properties.map(property=>{
+    const propertyTasks=list.filter(task=>normalize(task.property)===normalize(property.name)),allPropertyTasks=tasks().filter(task=>normalize(task.property)===normalize(property.name)),progress=percentForProperty(property.name),pending=allPropertyTasks.filter(task=>!isDone(task)).length;
+    return `<button class="property-card" data-property="${esc(property.name)}"><span class="folder-icon" aria-hidden="true"></span><h3>${esc(property.name)}</h3><p>Mantenimiento 2027</p>${pending?`<small>${pending} pendiente${pending===1?'':'s'}</small>`:''}</button>`;
+  }).join('')||'<div class="empty-state">No hay predios que coincidan con la búsqueda.</div>';
+  $$('.property-card').forEach(card=>card.onclick=()=>openProperty(card.dataset.property));
+}
+
+function renderBoard(){
+  const columns=['Programado','Pendiente','En proceso','Terminado','Realizado'];
+  $('#preventiveBoard').innerHTML=columns.map(status=>{const list=filteredTasks().filter(task=>task.status===status);return `<section class="board-column"><h3>${statusLabel(status)}<span>${list.length}</span></h3>${list.map(task=>{const evidence=task.photos?.length||task.evidenceCount||0;return `<article class="board-card" data-task="${task.id}"><span class="status ${statusClass(task.status)}">${statusLabel(task.status)}</span>${evidence?`<span class="evidence-chip">📷 ${evidence}</span>`:''}<strong>${esc(task.description)}</strong><small>${esc(task.property)} · ${fmtDate(task.dueDate)}</small></article>`}).join('')||'<p class="empty-state">Sin tareas</p>'}</section>`}).join('');
+  $$('.board-card').forEach(card=>card.onclick=()=>openExecute(card.dataset.task));
+}
+
+function renderCalendar(){
+  const raw=$('#monthFilter').value||today(),monthValue=raw.length>=7?raw.slice(0,7):`${raw.slice(0,4)}-${today().slice(5,7)}`,[year,month]=monthValue.split('-').map(Number),first=new Date(year,month-1,1),start=new Date(first);start.setDate(first.getDate()-((first.getDay()+6)%7));
+  $('#calendarTitle').textContent=new Intl.DateTimeFormat('es-MX',{month:'long',year:'numeric'}).format(first);
+  const currentDay=today(),currentTasks=filteredTasks().filter(task=>!isDone(task)&&(task.scheduledDate===currentDay||task.dueDate===currentDay)),activityRows=currentTasks.flatMap(task=>{const completed=new Set(task.completedActivities||[]),pending=taskActivities(task).filter(activity=>!completed.has(activity.id));return (pending.length?pending:[{label:task.description}]).map(activity=>`<li><strong>${esc(activity.label)}</strong><small>${esc(task.property)} · ${esc(task.assignee||'Sin responsable')}</small></li>`)});$('#todayActivities').innerHTML=`<header><div><h3>Hoy tienes estas actividades por hacer</h3><p>${currentTasks.length?`Programación automática del ${fmtDate(currentDay)}.`:'No tienes actividades pendientes programadas para hoy.'}</p></div><span>${activityRows.length}</span></header>${activityRows.length?`<ul>${activityRows.join('')}</ul>`:''}`;
+  const weekdays=['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'],cells=[];for(let index=0;index<42;index++){const date=new Date(start);date.setDate(start.getDate()+index);const key=date.toISOString().slice(0,10),dayTasks=filteredTasks().filter(task=>task.scheduledDate===key||task.dueDate===key);cells.push(`<div class="calendar-day ${date.getMonth()!==month-1?'other':''} ${key===currentDay?'today':''}"><strong>${date.getDate()}</strong>${dayTasks.map(task=>`<button class="calendar-task ${isDone(task)?'done':''}" data-calendar-task="${task.id}" title="${esc(task.description)}">${esc(task.property)} · ${esc(task.description)}</button>`).join('')}</div>`)}
+  $('#preventiveCalendar').innerHTML=weekdays.map(day=>`<div class="calendar-weekday">${day}</div>`).join('')+cells.join('');$$('[data-calendar-task]').forEach(button=>button.onclick=()=>openExecute(button.dataset.calendarTask));
+}
+
+function renderReports(){
+  const list=filteredTasks(),completed=list.filter(task=>task.status==='Realizado').length,withEvidence=list.filter(task=>task.photos?.length||task.evidenceCount).length,compliance=list.length?Math.round(completed/list.length*100):0;
+  $('#preventiveReportSummary').innerHTML=[['Tareas del periodo',list.length],['Validadas por Arq.',completed],['Con evidencia',withEvidence],['Cumplimiento',`${compliance}%`]].map(([label,value])=>`<article><small>${label}</small><strong>${value}</strong></article>`).join('');
+  const groups=list.reduce((map,task)=>{const key=String(task.scheduledDate||task.createdAt||'Sin fecha').slice(0,7);(map[key]??=[]).push(task);return map},{});
+  $('#preventiveReportRows').innerHTML=Object.entries(groups).sort(([a],[b])=>a.localeCompare(b)).map(([period,items])=>{const count=status=>items.filter(task=>task.status===status).length,done=count('Realizado'),pct=items.length?Math.round(done/items.length*100):0;return `<tr><td>${esc(period)}</td><td>${items.length}</td><td>${count('Pendiente')+count('Programado')}</td><td>${count('En proceso')}</td><td>${count('Terminado')}</td><td>${done}</td><td>${items.filter(task=>task.photos?.length||task.evidenceCount).length}</td><td>${pct}%</td></tr>`}).join('')||'<tr><td colspan="8">No existen tareas en el periodo seleccionado.</td></tr>';
+  const reports=list.filter(task=>task.status==='Realizado'&&task.approvalSignature).sort((a,b)=>String(b.finishedAt||b.dueDate).localeCompare(String(a.finishedAt||a.dueDate)));$('#deliveryReportCount').textContent=`${reports.length} reporte${reports.length===1?'':'s'}`;$('#deliveryReportList').innerHTML=reports.map(task=>{const evidence=task.photos?.length||task.evidenceCount||0;return `<article class="delivery-preview-card"><div class="delivery-preview-paper"><span>🔨 PREVENTIVO</span><strong>${esc(task.property)}</strong><small>${esc(task.description)}</small><div><b>${taskActivities(task).length}</b> actividades · <b>${evidence}</b> evidencias</div></div><div class="delivery-preview-info"><span class="status ${statusClass(task.status)}">${esc(statusLabel(task.status))}</span><h3>${esc(task.description)}</h3><p>${esc(task.property)}${task.space?` · ${esc(task.space)}`:''}</p><small>${fmtDate(task.scheduledDate)} — ${fmtDate(task.finishedAt||task.dueDate)} · ${esc(task.assignee)}</small><button class="btn primary" data-preview-delivery="${task.id}">Ver reporte de entrega</button></div></article>`}).join('')||'<div class="empty-state">Los reportes aparecerán después de la firma y validación de la arquitecta.</div>';$$('[data-preview-delivery]').forEach(button=>button.onclick=()=>{const task=tasks().find(item=>item.id===button.dataset.previewDelivery);if(task)openDeliveryReport(task)});
+}
+
+function renderNotifications(items=notificationTasks()){
+  const now=today();$('#notificationList').innerHTML=items.map(task=>{const overdue=task.dueDate<now&&task.status!=='Terminado',approval=task.status==='Terminado',kind=approval?'approval':overdue?'overdue':'',icon=approval?'✓':overdue?'!':'●',message=approval?'Terminada · requiere autorización':overdue?'Tarea vencida':`Vence ${fmtDate(task.dueDate)}`;return `<button class="notification-item ${kind}" data-notification-task="${task.id}"><span>${icon}</span><span><strong>${esc(task.description)}</strong><small>${esc(task.property)} · ${esc(task.assignee)} · ${message}</small></span><span>›</span></button>`}).join('')||'<div class="notification-empty"><strong>Sin avisos pendientes</strong><p>Las nuevas tareas y vencimientos aparecerán aquí.</p></div>';
+  $$('[data-notification-task]').forEach(button=>button.onclick=()=>{$('#notificationDialog').close();openExecute(button.dataset.notificationTask)});
+  const supported='Notification'in window,permission=supported?Notification.permission:'unsupported';$('#notificationPermissionText').textContent=permission==='granted'?'Avisos del dispositivo activados.':permission==='denied'?'Los avisos están bloqueados en el navegador.':supported?'Activa los avisos para recibir recordatorios.':'Este navegador no admite avisos.';$('#enableDeviceNotifications').classList.toggle('hidden',!supported||permission==='granted');
+}
+
+function setView(next){
+  view=next;$$('.view-toggle button').forEach(item=>item.classList.toggle('active',item.dataset.view===next));
+  $('#propertyView').classList.toggle('hidden',next!=='properties');$('#boardView').classList.toggle('hidden',next!=='board');$('#calendarView').classList.toggle('hidden',next!=='calendar');$('#reportsView').classList.toggle('hidden',next!=='reports');
+  document.querySelector(`#${next==='properties'?'property':next}View`)?.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+function requestPropertyAccess(name){
+  $('#preventiveAccessTitle').textContent=`Ingresar a ${name}`;$('#preventiveAccessUser').value='';$('#preventiveAccessPassword').value='';$('#preventiveAccessError').classList.add('hidden');$('#preventivePasswordDialog').showModal();setTimeout(()=>$('#preventiveAccessUser').focus(),60);
+  return new Promise(resolve=>{const finish=value=>{if($('#preventivePasswordDialog').open)$('#preventivePasswordDialog').close();$('#preventivePasswordForm').onsubmit=null;$('#cancelPreventiveAccess').onclick=null;$('#closePreventiveAccess').onclick=null;resolve(value)};$('#preventivePasswordForm').onsubmit=event=>{event.preventDefault();const username=$('#preventiveAccessUser').value.trim().toLowerCase(),password=$('#preventiveAccessPassword').value,authorized=previewMode&&username&&password?{id:'preview-folder',nombre:username,usuario:username,activo:true,rol:username==='admin'?'admin':'encargado',preventiveAccess:{enabled:true,allProperties:true}}:DB.users().find(user=>{const passwordMatches=user.rol==='admin'?user.password===password:user.preventiveAccess?.password===password;return user.usuario?.toLowerCase()===username&&passwordMatches&&userCanAccessProperty(user,name)});if(!authorized){$('#preventiveAccessError').classList.remove('hidden');return}folderIdentity=authorized;finish(true)};$('#cancelPreventiveAccess').onclick=()=>finish(false);$('#closePreventiveAccess').onclick=()=>finish(false)});
+}
+
+async function openProperty(name){
+  if(!await requestPropertyAccess(name))return;
+  selectedProperty=name;document.body.classList.remove('folder-index');document.body.classList.add('property-active');$('#preventiveHeroTitle').textContent=`Preventivos · ${name}`;$('#preventiveHeroCopy').textContent=`Acceso: ${folderIdentity?.nombre||folderIdentity?.usuario||'usuario autorizado'} · Programa, ejecuta y consulta únicamente las tareas de este predio.`;$('#searchPreventive').value=name;render();setView('board');window.scrollTo({top:0,behavior:'smooth'});
+}
+
+function returnToProperties(){selectedProperty='';folderIdentity=null;document.body.classList.add('folder-index');document.body.classList.remove('property-active');$('#preventiveHeroTitle').textContent='Preventivos';$('#preventiveHeroCopy').textContent='Selecciona una carpeta para consultar su programa de mantenimiento.';$('#searchPreventive').value='';$('#propertySearch').value='';render();setView('properties');window.scrollTo({top:0,behavior:'smooth'})}
+
+function populateAssignment(propertyName=''){
+  const property=propertyName||selectedProperty;$('#taskProperty').value=property;updateSpaces(property);updateAssignees(property);
+}
+
+function updateAssignees(propertyName,current=''){
+  const leader=crewForProperty(propertyName)?.leader||current||'';$('#taskAssignee').value=leader;$('#taskAssignee').placeholder='Sin asignar en Cuadrillas';$('#taskServiceResponsible').value=SERVICE_RESPONSIBLE;
+}
+
+function updateSpaces(propertyName,current=''){const spaces=spacesForProperty(propertyName);$('#taskSpace').innerHTML='<option value="">Todo el predio / área común</option>'+spaces.map(space=>`<option value="${esc(space.spaceName)}" data-client="${esc(space.client)}">${esc(space.label)}</option>`).join('');if(current&&spaces.some(space=>space.spaceName===current))$('#taskSpace').value=current}
+
+function renderActivityOptions(query=''){
+  const chosen=new Set(editingTask?.activities?.map(item=>item.id)||[]),groups=Object.groupBy?Object.groupBy(template.activities,item=>item.category):template.activities.reduce((map,item)=>((map[item.category]??=[]).push(item),map),{}),needle=normalize(query);
+  $('#activityOptions').className='activity-options';
+  $('#activityOptions').innerHTML=Object.entries(groups).map(([category,items])=>{const visible=items.filter(item=>!needle||normalize(`${item.label} ${item.system} ${item.frequency}`).includes(needle));if(!visible.length)return'';return `<h3 class="activity-category">${esc(category)}</h3>${visible.map(item=>`<label class="activity-check"><input type="checkbox" name="activity" value="${item.id}" ${chosen.has(item.id)?'checked':''}><span><strong>${esc(item.label)}</strong><small>${esc(item.system)}</small></span><small>${esc(item.frequency)}</small></label>`).join('')}`}).join('');
+}
+
+function openAssignment(propertyName='',task=null){
+  editingTask=task;$('#taskForm').reset();populateAssignment(task?.property||propertyName);renderActivityOptions();
+  $('#assignmentStatus').className='assignment-status hidden';$('#assignmentStatus').textContent='';
+  $('#taskDialogTitle').textContent=task?'Editar tarea':'Nueva tarea';
+  const form=$('#taskForm');form.elements.scheduledDate.value=task?.scheduledDate||today();form.elements.dueDate.value=task?.dueDate||today();
+  if(task){['property','scheduledDate','dueDate','description','assignmentNotes'].forEach(key=>{if(form.elements[key])form.elements[key].value=task[key]||''});updateSpaces(task.property,task.space);updateAssignees(task.property,task.assignee);renderActivityOptions()}
+  $('#taskDialog').showModal();
+}
+
+async function saveAssignment(event){
+  event.preventDefault();const form=new FormData(event.currentTarget),ids=[...event.currentTarget.querySelectorAll('[name=activity]:checked')].map(input=>input.value),custom=(editingTask?.activities||[]).filter(item=>item.custom),activities=[...template.activities.filter(item=>ids.includes(item.id)),...custom.filter(item=>ids.includes(item.id))];
+  const showError=message=>{const node=$('#assignmentStatus');node.textContent=message;node.className='assignment-status error';node.scrollIntoView({behavior:'smooth',block:'nearest'});notify(message,'error')};
+  if(!form.get('property'))return showError('No se identificó el predio. Regresa a la carpeta e inténtalo nuevamente.');
+  if(!form.get('scheduledDate')||!form.get('dueDate'))return showError('Selecciona la fecha programada y la fecha límite.');
+  if(form.get('dueDate')<form.get('scheduledDate'))return showError('La fecha límite no puede ser anterior a la fecha programada.');
+  if(!form.get('description')?.trim())return showError('Escribe la descripción general del servicio.');
+  if(!activities.length)return showError('Selecciona al menos una actividad.');
+  const selectedSpace=$('#taskSpace').selectedOptions[0],space=form.get('space')||'',client=selectedSpace?.dataset.client||'',assignee=form.get('assignee')||'Sin asignar en Cuadrillas',serviceResponsible=SERVICE_RESPONSIBLE;
+  const button=$('#saveAssignmentButton'),now=new Date().toISOString(),task={...(editingTask||{}),id:editingTask?.id||uid(),property:form.get('property'),space,client,assignee,serviceResponsible,maintenanceType:'Preventivo',scheduledDate:form.get('scheduledDate'),dueDate:form.get('dueDate'),description:form.get('description').trim(),assignmentNotes:form.get('assignmentNotes').trim(),activities,status:editingTask?.status||'Programado',completedActivities:editingTask?.completedActivities||[],photos:editingTask?.photos||[],createdAt:editingTask?.createdAt||now,createdBy:editingTask?.createdBy||session.nombre,history:[...(editingTask?.history||[]),{action:editingTask?'Asignación actualizada':'Tarea asignada',at:now,by:session.nombre}]};
+  button.disabled=true;button.textContent='Guardando…';
+  try{
+    const saved=await DB.savePreventiveTask(task);$('#taskDialog').close();notify(saved._pendingSync?'Guardado y asignado correctamente. Se sincronizará al recuperar conexión.':'Guardado y asignado correctamente.');render();if(selectedProperty===task.property&&$('#propertyDialog').open)openProperty(task.property);
+  }catch(error){console.error(error);showError('No fue posible guardar la tarea. Inténtalo nuevamente.')}
+  finally{button.disabled=false;button.textContent='Guardar y asignar'}
+}
+
+function canvasBlock(id,title,value=''){
+  return `<div class="execution-card"><h3><span class="step-number">✓</span>${title}</h3><canvas id="${id}" class="signature-canvas" width="720" height="180"></canvas><button type="button" class="btn" data-clear="${id}">Limpiar firma</button><input type="hidden" data-signature-value="${id}" value="${esc(value)}"></div>`;
+}
+
+function deliveryReportMarkup(task){
+  const evidence=[...(task.photos||[])],evidenceTotal=Math.max(evidence.length,Number(task.evidenceCount||0)),activities=taskActivities(task),completed=new Set(task.completedActivities||[]),reportId=task.reportId||`PREV-${String(task.id||'VISTA').replace(/[^a-z0-9]/gi,'').slice(-8).toUpperCase()}`;
+  const photos=Array.from({length:evidenceTotal},(_,index)=>evidence[index]?`<figure><img src="${evidence[index]}" alt="Evidencia fotográfica ${index+1}"><figcaption>Evidencia ${index+1}</figcaption></figure>`:`<figure class="report-photo-placeholder"><span>📷</span><strong>Evidencia ${index+1}</strong><small>Fotografía protegida en el registro</small></figure>`).join('')||'<div class="report-empty-evidence">Sin evidencia fotográfica adjunta.</div>';
+  const signatureBlock=(image,name,role)=>`<div class="report-signature">${image?`<img src="${image}" alt="Firma de ${esc(name)}">`:'<span class="report-signature-space"></span>'}<strong>${esc(name||'Pendiente de firma')}</strong><small>${esc(role)}</small></div>`;
+  return `<header class="delivery-report-head"><img src="assets/logo/vallejo-properties.png" alt="Vallejo Properties"><h2>REPORTE DE ENTREGA DE TRABAJO DE MANTENIMIENTO</h2></header><section class="delivery-report-info"><div><b>Ubicación / Predio:</b><span>${esc(task.property)}</span></div><div><b>Fecha:</b><span>${fmtDate(task.finishedAt||task.dueDate)}</span></div><div><b>Responsable del Servicio:</b><span>${esc(task.serviceResponsible||'Arq. Cristina')}</span></div><div><b>Folio preventivo:</b><span>${esc(reportId)}</span></div></section><section class="delivery-maintenance-type"><strong>Tipo de mantenimiento:</strong><span><b>Preventivo</b> X</span><span><b>Correctivo</b></span><span><b>Programado</b></span></section><section class="delivery-report-section"><h3>1. Descripción General del Servicio</h3><p>${esc(task.description||'')}</p></section><section class="delivery-report-section"><h3>2. Actividades Realizadas</h3><ul>${activities.map(item=>`<li>${completed.has(item.id)?'✓':'○'} ${esc(item.label)}</li>`).join('')}</ul></section><section class="delivery-report-dates"><h3>3. Fecha del Servicio</h3><div><b>Inicio:</b><span>${fmtDate(task.scheduledDate)}</span><b>Término:</b><span>${fmtDate(task.finishedAt||task.dueDate)}</span></div></section><section class="delivery-report-section"><h3>4. Observaciones Generales</h3><p>${esc(task.executionNotes||task.assignmentNotes||'Sin observaciones adicionales.')}</p></section><section class="delivery-report-section"><h3>5. Evidencia Fotográfica</h3><div class="delivery-report-photos">${photos}</div></section><section class="delivery-report-note"><strong>Nota:</strong><p>Este reporte respalda la ejecución y entrega del servicio conforme a los lineamientos establecidos y podrá usarse como evidencia documental.</p></section><section class="delivery-report-signatures">${signatureBlock(task.workerSignature,task.assignee,'REALIZÓ')}${signatureBlock(task.approvalSignature,task.approvedBy||'Arq. Cristina Sosa Hernández','RESPONSABLE DEL SERVICIO')}${signatureBlock(task.authorizationSignature,'','AUTORIZÓ')}</section>`;
+}
+
+function openDeliveryReport(task){
+  $('#deliveryReportBody').innerHTML=deliveryReportMarkup(task);
+  $('#deliveryReportDialog').showModal();
+}
+
+async function openExecute(id){
+  currentTask=tasks().find(task=>task.id===id);if(!currentTask)return;
+  $('#executeTitle').textContent=currentTask.description;$('#executeMeta').textContent=`${currentTask.property} · ${currentTask.assignee} · vence ${fmtDate(currentTask.dueDate)}`;
+  const readOnly=isDone(currentTask),canApprove=canAssign()&&currentTask.status==='Terminado';
+  $('#executeContent').innerHTML=`<div class="execution-summary"><div><small>Predio</small><strong>${esc(currentTask.property)}</strong></div><div><small>Cliente / espacio</small><strong>${esc(currentTask.client||'Área común')}${currentTask.space?` · ${esc(currentTask.space)}`:''}</strong></div><div><small>Estado</small><strong><span class="status ${statusClass(currentTask.status)}">${currentTask.status}</span></strong></div></div><div class="execution-steps"><section class="execution-card"><h3><span class="step-number">1</span>Actividades</h3>${taskActivities(currentTask).map(item=>`<label class="execution-check"><input type="checkbox" data-complete="${item.id}" ${(currentTask.completedActivities||[]).includes(item.id)?'checked':''} ${readOnly?'disabled':''}><span><strong>${esc(item.label)}</strong><small>${esc(item.frequency||'')}</small></span></label>`).join('')}</section><section class="execution-card"><h3><span class="step-number">2</span>Observaciones generales</h3><textarea id="executionNotes" rows="4" ${readOnly?'readonly':''} placeholder="Escribe hallazgos, trabajos realizados o pendientes">${esc(currentTask.executionNotes||'')}</textarea></section><section class="execution-card"><h3><span class="step-number">3</span>Evidencia fotográfica</h3><label class="photo-drop">📷 <strong>Tomar o adjuntar fotografías</strong><span>Máximo 6; se optimizan para usar poco espacio.</span><input id="executionPhotos" type="file" accept="image/*" multiple ${readOnly?'disabled':''}></label><div id="executionPhotoPreview" class="photo-preview"></div></section>${canvasBlock('workerSignature','Firma de quien realizó el trabajo',currentTask.workerSignature)}${canApprove||currentTask.approvalSignature?canvasBlock('approvalSignature','Firma de autorización · Arq. Cristina',currentTask.approvalSignature):''}</div><div class="execution-actions">${currentTask.status==='Realizado'&&currentTask.approvalSignature?'<button class="btn" id="previewDeliveryReport">Ver reporte de entrega</button>':''}${!readOnly?'<button class="btn" id="saveProgress">Guardar avance</button><button class="btn primary big" id="finishTask">Terminar tarea</button>':''}${canApprove?'<button class="btn primary big" id="approveTask">Manto. validado</button>':''}${currentTask.status==='Programado'?'<button class="btn" id="startTask">Iniciar tarea</button>':''}</div>`;
+  const statusNode=$('#executeContent .execution-summary .status');if(statusNode)statusNode.textContent=statusLabel(currentTask.status);if(currentTask.status==='Realizado')$('#executeContent').insertAdjacentHTML('beforeend',`<section class="validated-report-section"><div class="validated-report-heading"><div><span>🔨 PREVENTIVO VALIDADO</span><h2>Reporte completo del servicio</h2><p>Validado por ${esc(currentTask.approvedBy||'Arq. Cristina')}.</p></div><button class="btn primary" id="openValidatedReport">Abrir / guardar PDF</button></div><article class="delivery-report-sheet inline-delivery-report">${deliveryReportMarkup(currentTask)}</article></section>`);
+  let photos=[...(currentTask.photos||[])];const drawPhotos=()=>$('#executionPhotoPreview').innerHTML=photos.map((src,index)=>`<figure><img src="${src}" alt="Evidencia ${index+1}"><button type="button" data-remove-photo="${index}">×</button></figure>`).join('');drawPhotos();
+  $('#executionPhotoPreview').onclick=event=>{const button=event.target.closest('[data-remove-photo]');if(!button||readOnly)return;photos.splice(Number(button.dataset.removePhoto),1);drawPhotos()};
+  $('#executionPhotos')?.addEventListener('change',async event=>{for(const file of [...event.target.files].slice(0,6-photos.length)){if(file.type.startsWith('image/'))photos.push(await compress(file))}drawPhotos()});
+  const signatures={};for(const id of ['workerSignature','approvalSignature']){const canvas=$(`#${id}`);if(!canvas)continue;signatures[id]=signature(canvas);await signatures[id].load(currentTask[id]);$(`[data-clear="${id}"]`).onclick=()=>signatures[id].clear()}
+  const collect=()=>({...currentTask,completedActivities:$$('[data-complete]:checked').map(input=>input.dataset.complete),executionNotes:$('#executionNotes')?.value.trim()||'',photos,workerSignature:signatures.workerSignature?.isEmpty()?'':signatures.workerSignature?.data()||currentTask.workerSignature||'',approvalSignature:signatures.approvalSignature?.isEmpty()?'':signatures.approvalSignature?.data()||currentTask.approvalSignature||''});
+  if($('#previewDeliveryReport'))$('#previewDeliveryReport').onclick=()=>openDeliveryReport(collect());
+  if($('#openValidatedReport'))$('#openValidatedReport').onclick=()=>openDeliveryReport(collect());
+  if($('#startTask'))$('#startTask').onclick=async()=>{currentTask={...collect(),status:'En proceso',startedAt:new Date().toISOString()};await DB.savePreventiveTask(currentTask);notify('Tarea iniciada.');openExecute(currentTask.id);render()};
+  if($('#saveProgress'))$('#saveProgress').onclick=async()=>{currentTask={...collect(),status:currentTask.status==='Programado'?'En proceso':currentTask.status};const saved=await DB.savePreventiveTask(currentTask);notify(saved._pendingSync?'Avance protegido en este dispositivo.':'Avance guardado.');render()};
+  if($('#finishTask'))$('#finishTask').onclick=async()=>{const value=collect();if(value.completedActivities.length!==value.activities.length)return notify('Marca todas las actividades realizadas.','error');if(!value.photos.length)return notify('Adjunta al menos una evidencia fotográfica.','error');if(!value.workerSignature)return notify('Solicita la firma de quien realizó el trabajo.','error');currentTask={...value,status:'Terminado',finishedAt:new Date().toISOString(),history:[...(value.history||[]),{action:'Tarea terminada y enviada a autorización',at:new Date().toISOString(),by:session.nombre}]};await DB.savePreventiveTask(currentTask);notify('Tarea enviada a autorización.');$('#executeDialog').close();render()};
+  if($('#approveTask'))$('#approveTask').onclick=async()=>{const value=collect();if(!value.approvalSignature)return notify('Firma la autorización antes de finalizar.','error');await approveTask(value)};
+  $('#executeDialog').showModal();
+}
+
+async function approveTask(task){
+  const now=new Date().toISOString(),completed={...task,status:'Realizado',approvedAt:now,approvedBy:session.nombre,readyForBitacora:true,history:[...(task.history||[]),{action:'Preventivo autorizado; integración a Bitácoras pendiente de recibir carpetas definitivas',at:now,by:session.nombre}]};
+  const saved=await DB.savePreventiveTask(completed);currentTask=completed;$('#executeDialog').close();notify(saved._pendingSync?'Preventivo autorizado y protegido en este dispositivo.':'Preventivo autorizado. Aún no se enviará a Bitácoras.');render();if(selectedProperty&&$('#propertyDialog').open)openProperty(selectedProperty);
+}
+
+function bind(){
+  $('#newTask').onclick=()=>openAssignment(selectedProperty);$('#newTaskInProperty').onclick=()=>{$('#propertyDialog').close();openAssignment(selectedProperty)};$('#backToProperties').onclick=returnToProperties;$('#propertySearch').oninput=renderProperties;$('#newPreventiveProperty').onclick=async()=>{if(!canAssign())return notify('Sólo Configuración puede crear predios.','error');const name=prompt('Nombre del nuevo predio');if(!name?.trim())return;const normalized=name.trim().toUpperCase();if(inventory.some(property=>normalize(property.name)===normalize(normalized)))return notify('Este predio ya existe.','error');inventory.push({id:`manual-${uid()}`,name:normalized,address:'',spaces:[],source:'Configuración'});const properties=DB.properties();if(!properties.includes(normalized)){properties.push(normalized);properties.sort((a,b)=>a.localeCompare(b,'es'));await DB.saveShared(DB.keys.properties,properties)}renderProperties();notify('Predio agregado correctamente.')};
+  $('#taskForm').onsubmit=saveAssignment;$$('[data-close-task]').forEach(button=>button.onclick=()=>$('#taskDialog').close());$$('[data-close-execute]').forEach(button=>button.onclick=()=>$('#executeDialog').close());
+  $('#activitySearch').oninput=event=>renderActivityOptions(event.target.value);$('#customActivity').onclick=()=>{const label=prompt('Escribe la actividad preventiva');if(!label)return;const item={id:`custom-${uid()}`,category:'Otra actividad',system:'Personalizada',label:label.trim(),frequency:'Según programación',custom:true};template.activities.push(item);editingTask={...(editingTask||{}),activities:[...(editingTask?.activities||[]),item]};renderActivityOptions($('#activitySearch').value)};
+  const updatePeriod=()=>{const type=$('#periodFilter').value,input=$('#monthFilter'),labels={month:'Mes',day:'Día',year:'Año',all:'Periodo'};$('#periodValueLabel').textContent=labels[type];input.disabled=type==='all';input.type=type==='day'?'date':type==='year'?'number':'month';input.placeholder=type==='year'?'Ej. 2027':'';if(type==='year'){input.min='2020';input.max='2100';input.value=input.value.slice(0,4)||String(new Date().getFullYear())}else if(type==='month'&&input.value.length!==7)input.value=today().slice(0,7);else if(type==='day'&&input.value.length!==10)input.value=today();render()};
+  ['searchPreventive','statusFilter','assigneeFilter','monthFilter'].forEach(id=>$(`#${id}`).addEventListener(id==='searchPreventive'?'input':'change',render));$('#periodFilter').onchange=updatePeriod;$('#clearPreventiveFilters').onclick=()=>{$('#searchPreventive').value='';$('#statusFilter').value='';$('#assigneeFilter').value='';$('#periodFilter').value='month';$('#monthFilter').value=today().slice(0,7);updatePeriod()};
+  $('#notificationButton').onclick=()=>{renderNotifications();$('#notificationDialog').showModal()};$('#closeNotifications').onclick=()=>$('#notificationDialog').close();$('#enableDeviceNotifications').onclick=async()=>{const permission=await Notification.requestPermission();renderNotifications();if(permission==='granted'){new Notification('Preventivos · Vallejo Properties',{body:'Los avisos de tareas quedaron activados.'});notify('Avisos activados en este dispositivo.')}else notify('No se activaron los avisos del navegador.','error')};
+  $$('.view-toggle button').forEach(button=>button.onclick=()=>setView(button.dataset.view));
+  $$('[data-property-action]').forEach(button=>button.onclick=()=>{const action=button.dataset.propertyAction;$('#propertyDialog').close();if(action==='assign')openAssignment(selectedProperty);else{$('#searchPreventive').value=selectedProperty;render();setView(action)}});
+  $$('[data-module-action]').forEach(button=>button.onclick=()=>{const action=button.dataset.moduleAction;if(action==='assign')openAssignment(selectedProperty);else setView(action)});
+  $('#printPreventiveReport').onclick=()=>window.print();
+  $('#closeDeliveryReport').onclick=()=>$('#deliveryReportDialog').close();$('#printDeliveryReport').onclick=()=>{document.body.classList.add('printing-delivery-report');setTimeout(()=>window.print(),80)};window.addEventListener('afterprint',()=>document.body.classList.remove('printing-delivery-report'));
+  $('[data-logout]').onclick=()=>{localStorage.removeItem(DB.keys.session);location.href='login'};
+  window.addEventListener('vp:sync-requested',async()=>{await DB.flushPending();await DB.refreshSharedState();await syncOpenTaskAssignees({cloud:true});if($('#taskDialog').open)updateAssignees($('#taskProperty').value);render()});
+  window.addEventListener('storage',async event=>{if(event.key!==DB.keys.settings)return;await syncOpenTaskAssignees({cloud:true});if($('#taskDialog').open)updateAssignees($('#taskProperty').value);render()});
+}
+
+function seedPreviewTasks(){
+  const date=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10),createdAt=new Date().toISOString(),pick=(...ids)=>template.activities.filter(item=>ids.includes(item.id));
+  const examples=[
+    {id:'demo-programado',property:'CAMPIRANO',space:'ÁREAS COMUNES',client:'Vallejo Properties',assignee:'RAÚL',scheduledDate:date(2),dueDate:date(5),description:'Revisión preventiva de señalización y rutas de evacuación',activities:pick('pintura-reunion','pintura-ruta'),status:'Programado',completedActivities:[],photos:[]},
+    {id:'demo-pendiente',property:'HORACIO',space:'AZOTEA',client:'Áreas comunes',assignee:'Isaac',scheduledDate:date(-1),dueDate:date(1),description:'Limpieza de azotea y bajadas pluviales',activities:pick('azotea-limpieza','azotea-impermeable'),status:'Pendiente',completedActivities:[],photos:[]},
+    {id:'demo-proceso',property:'MORESA 2',space:'BODEGA 1',client:'ETRUSCA COMERCIAL',assignee:'RAÚL',scheduledDate:date(0),dueDate:date(4),description:'Revisión de bombas de agua y sistema hidroneumático',activities:pick('agua-bombas','agua-hidroneumatico','agua-cisterna'),status:'En proceso',completedActivities:['agua-bombas'],photos:[]},
+    {id:'demo-terminado',property:'MALTA',space:'BAÑOS',client:'Henkel',assignee:'GUSTAVO',scheduledDate:date(-4),dueDate:date(-1),description:'Revisión preventiva de sanitarios y detección de fugas',activities:pick('infra-sanitarios','infra-puertas'),status:'Terminado',completedActivities:['infra-sanitarios','infra-puertas'],photos:[],evidenceCount:2,workerSignature:'',executionNotes:'Se revisaron muebles sanitarios y conexiones visibles. Sin fugas activas.'},
+    {id:'demo-realizado',property:'PROARCE',space:'DULCE',client:'PROARCE',assignee:'PEDRO',scheduledDate:date(-12),dueDate:date(-10),description:'Revisión y mantenimiento de alumbrado general',activities:pick('elec-alumbrado','elec-tableros'),status:'Realizado',completedActivities:['elec-alumbrado','elec-tableros'],photos:[],evidenceCount:2,workerSignature:'',approvalSignature:'',executionNotes:'Servicio realizado conforme a programa.',approvedAt:createdAt,approvedBy:'Cristina'}
+  ].map(task=>({...task,serviceResponsible:'Arq. Cristina',maintenanceType:'Preventivo',assignmentNotes:'Tarea demostrativa.',createdAt,createdBy:'Cristina',history:[{action:'Tarea de simulación creada',at:createdAt,by:'Cristina'}]}));
+  const current=tasks().filter(task=>!String(task.id).startsWith('demo-')&&task.id!=='preview-task');DB.write(DB.keys.preventives,[...current,...examples],{sync:false});
+}
+
+async function init(){
+  const localPreview=['127.0.0.1','localhost'].includes(location.hostname)&&new URLSearchParams(location.search).has('preview');
+  previewMode=localPreview;session=localPreview?{id:'preview',nombre:'Cristina',rol:'admin',permisos:{trabajos:true,administracion:true,configuracion:true}}:await requireAuth('trabajos');if(!session)return;
+  const [templateResponse]=await Promise.all([fetch('data/pam-template.json',{cache:'no-store'}),DB.seed({waitForCloud:false}),loadInventory()]);template=await templateResponse.json();
+  if(localPreview){seedPreviewTasks();$('#previewBanner').classList.remove('hidden')}
+  await syncOpenTaskAssignees();document.body.classList.add('folder-index');$('#monthFilter').value=today().slice(0,7);bind();if(!canAssign()){$('#newTask').classList.add('hidden');$('#newTaskInProperty').classList.add('hidden');$('#newPreventiveProperty').classList.add('hidden')}$('#assigneeFilter').innerHTML='<option value="">Todos</option>'+assignees().map(name=>`<option>${esc(name)}</option>`).join('');if(session.rol==='encargado'&&assignees().some(name=>normalize(name)===normalize(session.nombre)))$('#assigneeFilter').value=assignees().find(name=>normalize(name)===normalize(session.nombre));render();
+  DB.refreshSharedState().then(async()=>{if(localPreview)seedPreviewTasks();await syncOpenTaskAssignees({cloud:!localPreview});if($('#taskDialog').open)updateAssignees($('#taskProperty').value);render()}).catch(error=>console.warn('Preventivos en modo local.',error));
+}
+init();
