@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "Programa anual de mantenimiento preventivo",
+  "source": "PAM 2026 (plantilla inicial editable)",
+  "activities": [
+    {"id":"elec-alumbrado","category":"Eléctrico","system":"Alumbrado general","label":"Revisión, limpieza y ajuste de luminarias","frequency":"Semestral"},
+    {"id":"elec-chapas","category":"Eléctrico","system":"Tableros eléctricos","label":"Revisión, lubricación y funcionamiento de chapas y candados","frequency":"Semestral"},
+    {"id":"elec-tableros","category":"Eléctrico","system":"Tableros eléctricos","label":"Limpieza, reapriete e inspección general de tableros","frequency":"Anual"},
+    {"id":"agua-bombas","category":"Hidráulico","system":"Bombas de agua","label":"Revisión de encendido, paro, ruidos, vibraciones y conexiones","frequency":"Mensual"},
+    {"id":"agua-hidroneumatico","category":"Hidráulico","system":"Sistema hidroneumático","label":"Verificación de arranque, presión, presostato y condiciones generales","frequency":"Mensual"},
+    {"id":"agua-motor","category":"Hidráulico","system":"Sistema hidroneumático","label":"Mantenimiento eléctrico general de motor y protecciones","frequency":"Anual"},
+    {"id":"mec-portones","category":"Mecánico","system":"Portones","label":"Revisión y lubricación de portones","frequency":"Semestral"},
+    {"id":"mec-puerta","category":"Mecánico","system":"Entrada principal","label":"Revisión y lubricación de puerta principal","frequency":"Semestral"},
+    {"id":"infra-sanitarios","category":"Infraestructura","system":"Baños","label":"Revisión de fugas en lavamanos, mingitorios y WC","frequency":"Mensual"},
+    {"id":"infra-puertas","category":"Infraestructura","system":"Puertas exteriores","label":"Revisión de apertura, cierre, chapas y elementos de fijación","frequency":"Anual"},
+    {"id":"agua-tinacos-lavado","category":"Hidráulico","system":"Tinacos","label":"Lavado y desinfección de tinacos","frequency":"Semestral"},
+    {"id":"agua-tinacos-nivel","category":"Hidráulico","system":"Tinacos","label":"Revisión de nivel y llenado","frequency":"Semanal"},
+    {"id":"agua-suministro","category":"Hidráulico","system":"Tinacos","label":"Revisión de necesidad de suministro con pipa","frequency":"Semanal"},
+    {"id":"agua-drenaje","category":"Hidráulico","system":"Drenaje","label":"Lavado y desinfección de drenaje","frequency":"Anual"},
+    {"id":"agua-cisterna","category":"Hidráulico","system":"Cisterna","label":"Limpieza y desinfección de cisterna","frequency":"Anual"},
+    {"id":"pintura-cajones","category":"Pintura","system":"Estacionamiento","label":"Revisión de pintura de cajones de estacionamiento","frequency":"Anual / cuando se requiera"},
+    {"id":"pintura-reunion","category":"Pintura","system":"Señalización","label":"Revisión de pintura de puntos de reunión","frequency":"Anual / cuando se requiera"},
+    {"id":"pintura-ruta","category":"Pintura","system":"Señalización","label":"Revisión de rutas de evacuación","frequency":"Anual / cuando se requiera"},
+    {"id":"pintura-comunes","category":"Pintura","system":"Áreas comunes","label":"Revisión de escaleras, pasamanos, registros, rejillas y pasillos","frequency":"Anual / cuando se requiera"},
+    {"id":"pintura-fachada","category":"Pintura","system":"Fachadas","label":"Revisión de fachada, rejas, caseta y recepción","frequency":"Anual / cuando se requiera"},
+    {"id":"jardin-exterior","category":"Jardinería","system":"Jardines","label":"Mantenimiento de jardinera exterior","frequency":"Mensual"},
+    {"id":"jardin-arboles","category":"Jardinería","system":"Jardines","label":"Mantenimiento de árboles interiores","frequency":"Trimestral"},
+    {"id":"cubierta-lamina","category":"Cubiertas","system":"Cubierta de lámina","label":"Revisión y reparación de láminas","frequency":"Cuatrimestral"},
+    {"id":"cubierta-canalones","category":"Cubiertas","system":"Cubierta de lámina","label":"Limpieza de canalones","frequency":"Bimestral"},
+    {"id":"azotea-impermeable","category":"Cubiertas","system":"Azoteas","label":"Revisión y reparación de impermeabilizante","frequency":"Anual"},
+    {"id":"azotea-limpieza","category":"Cubiertas","system":"Azoteas","label":"Limpieza de azotea y bajadas pluviales","frequency":"Bimestral"}
+  ]
+}
