@@ -19,7 +19,7 @@ let session,inventory=[],template={activities:[]},selectedProperty='',editingTas
 const canAssign=()=>session&&(session.rol==='admin'||normalize(session.nombre).includes('CRISTINA'));
 const currentUser=()=>DB.users().find(user=>user.id===session?.id)||session||{};
 function preventiveAccess(){const configured=currentUser().preventiveAccess;if(configured)return configured;return{enabled:previewMode,allProperties:previewMode,properties:[],password:''}}
-function userCanAccessProperty(user,name){if(!user?.activo)return false;if(user.rol==='admin')return true;const access=user.preventiveAccess;return Boolean(access?.enabled&&(access.allProperties||(access.properties||[]).some(property=>normalize(property)===normalize(name))))}
+function userCanAccessProperty(user,name){if(!user?.activo)return false;if(user.rol==='admin'&&!user.preventiveAccess)return true;const access=user.preventiveAccess;return Boolean(access?.enabled&&(access.allProperties||(access.properties||[]).some(property=>normalize(property)===normalize(name))))}
 
 function notify(message,type='ok'){
   const node=$('#toast');node.textContent=message;node.className=`toast show ${type}`;
