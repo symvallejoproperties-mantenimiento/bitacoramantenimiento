@@ -1,4 +1,4 @@
-const CACHE='bitacora-vp-ios-v35';
+const CACHE='bitacora-vp-ios-v37';
 const SHELL=[
   './','./index.html','./captura.html','./vip.html','./preventivos.html','./login.html','./admin.html','./manifest.webmanifest',
   './css/style.css','./css/components.css','./css/captura.css','./css/dashboard.css','./css/preventivos.css','./css/home.css','./css/login.css','./css/orange.css',
