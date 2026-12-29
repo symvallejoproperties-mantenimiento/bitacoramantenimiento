@@ -198,7 +198,11 @@ export const DB = {
         const combined=new Map([...(this.signatureReports()),...(item.value||[])].map(report=>[report.id,report]));
         this.write(item.key,[...combined.values()].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)),{sync:false});
       }else if(item.key===this.keys.preventives){
-        const combined=new Map([...(this.preventiveTasks()),...(item.value||[])].map(task=>[task.id,task]));
+        const combined=new Map();
+        for(const task of [...this.preventiveTasks(),...(item.value||[])]){
+          const previous=combined.get(task.id);
+          if(!previous||String(task.updatedAt||task.createdAt||'')>=String(previous.updatedAt||previous.createdAt||''))combined.set(task.id,task);
+        }
         this.write(item.key,[...combined.values()].sort((a,b)=>new Date(b.updatedAt||b.createdAt)-new Date(a.updatedAt||a.createdAt)),{sync:false});
       }else this.write(item.key,item.value,{sync:false});
     });
@@ -239,7 +243,10 @@ export const DB = {
   },
   async flushPendingStates(){
     const pending=this.read(this.keys.pendingStates,[]),remaining=[];
-    for(const item of pending){try{await this.syncState(item.key,item.value)}catch(error){remaining.push(item);this.setOffline(error)}}
+    for(const item of pending){try{
+      if(item.key===this.keys.preventives)await this.refreshSharedState();
+      await this.syncState(item.key,item.key===this.keys.preventives?this.preventiveTasks():item.value);
+    }catch(error){remaining.push(item);this.setOffline(error)}}
     this.write(this.keys.pendingStates,remaining,{sync:false});
     return pending.length-remaining.length;
   },
