@@ -1,6 +1,5 @@
 import {DB} from './storage.js?v=12';
 import {preventiveWorkbook} from './preventive-excel.js';
-import {requireAuth} from './auth.js?v=5';
 import {$,$$,esc,fmtDate,uid} from './utils.js';
 import {signature} from './signature.js';
 import {compress} from './camera.js?v=2';
@@ -16,7 +15,7 @@ const statusClass=value=>`status-${normalize(value).toLowerCase().replace(/\s+/g
 const statusLabel=value=>value==='Realizado'?'Validado por Arq.':value;
 const isDone=task=>['Realizado','No aplica'].includes(task.status);
 let session,inventory=[],template={activities:[]},selectedProperty='',editingTask=null,currentTask=null,view='properties',previewMode=false,folderIdentity=null;
-const canAssign=()=>session&&(session.rol==='admin'||normalize(session.nombre).includes('CRISTINA'));
+const canAssign=()=>{const user=folderIdentity||session;return Boolean(user&&(user.rol==='admin'||normalize(user.nombre).includes('CRISTINA')))};
 const currentUser=()=>DB.users().find(user=>user.id===session?.id)||session||{};
 function preventiveAccess(){const configured=currentUser().preventiveAccess;if(configured)return configured;return{enabled:previewMode,allProperties:previewMode,properties:[],password:''}}
 function userCanAccessProperty(user,name){if(!user?.activo)return false;if(user.rol==='admin'&&!user.preventiveAccess)return true;const access=user.preventiveAccess;return Boolean(access?.enabled&&(access.allProperties||(access.properties||[]).some(property=>normalize(property)===normalize(name))))}
@@ -50,7 +49,7 @@ function assigneesForProperty(name){
   const workers=(crew.workerIds||[]).map(id=>(settings.crewWorkers||[]).find(worker=>worker.id===id)?.name).filter(Boolean);
   return [...new Set([crew.leader,...workers].filter(Boolean))];
 }
-function tasks(){return DB.preventiveTasks()}
+function tasks(){return folderIdentity&&selectedProperty?DB.preventiveTasks().filter(task=>normalize(task.property)===normalize(selectedProperty)):[]}
 function pendingOrigin(task){
   if(task.pendingFromStatus)return task.pendingFromStatus;
   const historyText=(task.history||[]).map(item=>item.action||'').join(' ');
@@ -150,11 +149,14 @@ function setView(next){
 
 function requestPropertyAccess(name){
   $('#preventiveAccessTitle').textContent=`Ingresar a ${name}`;$('#preventiveAccessUser').value='';$('#preventiveAccessPassword').value='';$('#preventiveAccessError').classList.add('hidden');$('#preventivePasswordDialog').showModal();setTimeout(()=>$('#preventiveAccessUser').focus(),60);
-  return new Promise(resolve=>{const finish=value=>{if($('#preventivePasswordDialog').open)$('#preventivePasswordDialog').close();$('#preventivePasswordForm').onsubmit=null;$('#cancelPreventiveAccess').onclick=null;$('#closePreventiveAccess').onclick=null;resolve(value)};$('#preventivePasswordForm').onsubmit=event=>{event.preventDefault();const username=$('#preventiveAccessUser').value.trim().toLowerCase(),password=$('#preventiveAccessPassword').value,authorized=previewMode&&username&&password?{id:'preview-folder',nombre:username,usuario:username,activo:true,rol:username==='admin'?'admin':'encargado',preventiveAccess:{enabled:true,allProperties:true}}:DB.users().find(user=>{const passwordMatches=user.rol==='admin'?user.password===password:user.preventiveAccess?.password===password;return user.usuario?.toLowerCase()===username&&passwordMatches&&userCanAccessProperty(user,name)});if(!authorized){$('#preventiveAccessError').classList.remove('hidden');return}folderIdentity=authorized;finish(true)};$('#cancelPreventiveAccess').onclick=()=>finish(false);$('#closePreventiveAccess').onclick=()=>finish(false)});
+  return new Promise(resolve=>{const finish=value=>{if($('#preventivePasswordDialog').open)$('#preventivePasswordDialog').close();$('#preventivePasswordForm').onsubmit=null;$('#cancelPreventiveAccess').onclick=null;$('#closePreventiveAccess').onclick=null;resolve(value)};$('#preventivePasswordForm').onsubmit=async event=>{event.preventDefault();const username=$('#preventiveAccessUser').value.trim().toLowerCase(),password=$('#preventiveAccessPassword').value;if(!username||!password){$('#preventiveAccessError').classList.remove('hidden');return}if(!previewMode){try{await DB.seed({waitForCloud:true})}catch{notify('No se pudo verificar el acceso al predio.','error');return}}if(!$('#preventivePasswordDialog').open)return;const authorized=previewMode&&username&&password?{id:'preview-folder',nombre:username,usuario:username,activo:true,rol:username==='admin'?'admin':'encargado',preventiveAccess:{enabled:true,allProperties:true}}:DB.users().find(user=>{const passwordMatches=user.rol==='admin'?user.password===password:user.preventiveAccess?.password===password;return user.usuario?.toLowerCase()===username&&passwordMatches&&userCanAccessProperty(user,name)});if(!authorized){$('#preventiveAccessError').classList.remove('hidden');return}folderIdentity=authorized;finish(true)};$('#cancelPreventiveAccess').onclick=()=>finish(false);$('#closePreventiveAccess').onclick=()=>finish(false)});
 }
 
 async function openProperty(name){
   if(!await requestPropertyAccess(name))return;
+  try{const response=await fetch('data/pam-template.json');if(!response.ok)throw new Error('PAM');template=await response.json()}catch{notify('No se pudo cargar el catálogo de actividades.','error')}
+  $('#newTask').classList.toggle('hidden',!canAssign());
+  $('#newTaskInProperty').classList.toggle('hidden',!canAssign());
   selectedProperty=name;document.body.classList.remove('folder-index');document.body.classList.add('property-active');$('#preventiveHeroTitle').textContent=`Preventivos · ${name}`;$('#preventiveHeroCopy').textContent=`Acceso: ${folderIdentity?.nombre||folderIdentity?.usuario||'usuario autorizado'} · Programa, ejecuta y consulta únicamente las tareas de este predio.`;$('#searchPreventive').value=name;render();setView('board');window.scrollTo({top:0,behavior:'smooth'});
 }
 
@@ -296,8 +298,8 @@ function bind(){
     }
   };
   $('[data-logout]').onclick=()=>{localStorage.removeItem(DB.keys.session);location.href='login'};
-  window.addEventListener('vp:sync-requested',async()=>{await DB.flushPending();await DB.refreshSharedState();await syncOpenTaskAssignees({cloud:true});if($('#taskDialog').open)updateAssignees($('#taskProperty').value);render()});
-  window.addEventListener('storage',async event=>{if(event.key!==DB.keys.settings)return;await syncOpenTaskAssignees({cloud:true});if($('#taskDialog').open)updateAssignees($('#taskProperty').value);render()});
+  window.addEventListener('vp:sync-requested',async()=>{if(!folderIdentity)return;await DB.flushPending();await DB.refreshSharedState();await syncOpenTaskAssignees({cloud:true});if($('#taskDialog').open)updateAssignees($('#taskProperty').value);render()});
+  window.addEventListener('storage',async event=>{if(!folderIdentity)return;if(event.key!==DB.keys.settings)return;await syncOpenTaskAssignees({cloud:true});if($('#taskDialog').open)updateAssignees($('#taskProperty').value);render()});
 }
 
 function seedPreviewTasks(){
@@ -309,15 +311,15 @@ function seedPreviewTasks(){
     {id:'demo-terminado',property:'MALTA',space:'BAÑOS',client:'Henkel',assignee:'GUSTAVO',scheduledDate:date(-4),dueDate:date(-1),description:'Revisión preventiva de sanitarios y detección de fugas',activities:pick('infra-sanitarios','infra-puertas'),status:'Terminado',completedActivities:['infra-sanitarios','infra-puertas'],photos:[],evidenceCount:2,workerSignature:'',executionNotes:'Se revisaron muebles sanitarios y conexiones visibles. Sin fugas activas.'},
     {id:'demo-realizado',property:'PROARCE',space:'DULCE',client:'PROARCE',assignee:'PEDRO',scheduledDate:date(-12),dueDate:date(-10),description:'Revisión y mantenimiento de alumbrado general',activities:pick('elec-alumbrado','elec-tableros'),status:'Realizado',completedActivities:['elec-alumbrado','elec-tableros'],photos:[],evidenceCount:2,workerSignature:'',approvalSignature:'',executionNotes:'Servicio realizado conforme a programa.',approvedAt:createdAt,approvedBy:'Cristina'}
   ].map(task=>({...task,serviceResponsible:'Arq. Cristina',maintenanceType:'Preventivo',assignmentNotes:'Tarea demostrativa.',createdAt,createdBy:'Cristina',history:[{action:'Tarea de simulación creada',at:createdAt,by:'Cristina'}]}));
-  const current=tasks().filter(task=>!String(task.id).startsWith('demo-')&&task.id!=='preview-task');DB.write(DB.keys.preventives,[...current,...examples],{sync:false});
+  const current=DB.preventiveTasks().filter(task=>!String(task.id).startsWith('demo-')&&task.id!=='preview-task');DB.write(DB.keys.preventives,[...current,...examples],{sync:false});
 }
 
 async function init(){
   const localPreview=['127.0.0.1','localhost'].includes(location.hostname)&&new URLSearchParams(location.search).has('preview');
-  previewMode=localPreview;session=localPreview?{id:'preview',nombre:'Cristina',rol:'admin',permisos:{trabajos:true,administracion:true,configuracion:true}}:await requireAuth('trabajos');if(!session)return;
-  const [templateResponse]=await Promise.all([fetch('data/pam-template.json',{cache:'no-store'}),DB.seed({waitForCloud:false}),loadInventory()]);template=await templateResponse.json();
+  previewMode=localPreview;session=localPreview?{id:'preview',nombre:'Cristina',rol:'admin',permisos:{trabajos:true,administracion:true,configuracion:true}}:(DB.users().find(user=>user.activo&&user.id===DB.read(DB.keys.session,null)?.id)||null);
+  if(localPreview)await DB.seed({waitForCloud:false});
+  await loadInventory();
   if(localPreview){seedPreviewTasks();$('#previewBanner').classList.remove('hidden')}
-  await syncOpenTaskAssignees();document.body.classList.add('folder-index');$('#monthFilter').value=today().slice(0,7);bind();if(!canAssign()){$('#newTask').classList.add('hidden');$('#newTaskInProperty').classList.add('hidden');$('#newPreventiveProperty').classList.add('hidden')}$('#assigneeFilter').innerHTML='<option value="">Todos</option>'+assignees().map(name=>`<option>${esc(name)}</option>`).join('');if(session.rol==='encargado'&&assignees().some(name=>normalize(name)===normalize(session.nombre)))$('#assigneeFilter').value=assignees().find(name=>normalize(name)===normalize(session.nombre));render();
-  DB.refreshSharedState().then(async()=>{if(localPreview)seedPreviewTasks();await syncOpenTaskAssignees({cloud:!localPreview});if($('#taskDialog').open)updateAssignees($('#taskProperty').value);render()}).catch(error=>console.warn('Preventivos en modo local.',error));
+  document.body.classList.add('folder-index');$('#monthFilter').value=today().slice(0,7);bind();if(!canAssign()){$('#newTask').classList.add('hidden');$('#newTaskInProperty').classList.add('hidden');$('#newPreventiveProperty').classList.add('hidden')}$('#assigneeFilter').innerHTML='<option value="">Todos</option>'+(session?assignees():[]).map(name=>`<option>${esc(name)}</option>`).join('');if(session?.rol==='encargado'&&assignees().some(name=>normalize(name)===normalize(session.nombre)))$('#assigneeFilter').value=assignees().find(name=>normalize(name)===normalize(session.nombre));render();
 }
 init();
