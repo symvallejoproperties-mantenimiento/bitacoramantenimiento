@@ -211,6 +211,8 @@ function canvasBlock(id,title,value='',fields=''){
 }
 
 function deliveryReportMarkup(task){
+  const revision=task.deliveryReport||{};
+  task={...task,missingMaterials:revision.materials??task.missingMaterials,scheduledDate:revision.start||task.scheduledDate,finishedAt:revision.end||task.finishedAt,workerSignature:revision.workerSignature??task.workerSignature,authorizationSigner:revision.authorizationSigner??task.authorizationSigner,approvalSignature:revision.authorizationSignature??task.approvalSignature};
   const evidence=[...(task.photos||[])],evidenceTotal=Math.max(evidence.length,Number(task.evidenceCount||0)),activities=taskActivities(task),completed=new Set(task.completedActivities||[]),reportId=task.reportId||`PREV-${String(task.id||'VISTA').replace(/[^a-z0-9]/gi,'').slice(-8).toUpperCase()}`;
   const materials=String(task.missingMaterials||'').split(/\n|,/).map(item=>item.trim()).filter(Boolean);
   const photos=Array.from({length:evidenceTotal},(_,index)=>evidence[index]?`<figure><img src="${evidence[index]}" alt="Evidencia fotográfica ${index+1}"><figcaption>Evidencia ${index+1}</figcaption></figure>`:`<figure class="report-photo-placeholder"><span>📷</span><strong>Evidencia ${index+1}</strong><small>Fotografía protegida en el registro</small></figure>`).join('')||'<div class="report-empty-evidence">Sin evidencia fotográfica adjunta.</div>';
@@ -220,33 +222,51 @@ function deliveryReportMarkup(task){
 
 const authorizationNames={cristina:'Arq. Cristina Sosa Hernández',andres:'Arq. Andrés José Rubio'};
 
-function openDeliveryReport(task){
+const reportEditor=()=>DB.users().find(user=>user.activo&&user.id===folderIdentity?.id&&['andres','cristina','jorge','mantenimiento','admin'].includes(String(user.usuario).toLowerCase()));
+function openDeliveryReport(task,editing=false){
   const edit=$('#editDeliveryReport');
-  const editor=()=>DB.users().find(user=>user.activo&&user.id===folderIdentity?.id&&['andres','cristina','jorge','mantenimiento','admin'].includes(String(user.usuario).toLowerCase()));
+  const editor=reportEditor;
   edit.hidden=!(editor()&&task.status==='Realizado'&&task.approvalSignature);
   edit.onclick=()=>{
     const form=$('#editDeliveryReportForm'),dialog=$('#editDeliveryReportDialog');
     form.elements.description.value=task.deliveryReport?.description??task.description??'';
+    const fields=form.querySelector('[data-report-fields]'),overrides=task.deliveryReport||{};
+    fields.innerHTML=`<label>Materiales solicitados<textarea name="materials">${esc(overrides.materials??task.missingMaterials??'')}</textarea></label><label>Inicio<input type="date" name="start" value="${esc(overrides.start??task.scheduledDate??'')}"></label><label>Término<input type="date" name="end" value="${esc(overrides.end??String(task.finishedAt||task.dueDate||'').slice(0,10))}"></label>${taskActivities(task).map((item,i)=>`<label>Actividad ${i+1}<input name="activity" required value="${esc(overrides.activityLabels?.[item.id]??item.label)}"></label>`).join('')}<label>Quién autoriza<select name="signer"><option value="">Conservar</option><option value="cristina">Arq. Cristina</option><option value="andres">Arq. Andrés</option></select></label><p>Deja en blanco las firmas que no quieras reemplazar. Cada persona debe trazar su propia firma.</p>${canvasBlock('reportWorkerSignature','Nueva firma de quien realizó')}${canvasBlock('reportApprovalSignature','Nueva firma de autorización')}`;
+    dialog.showModal();
+    const pads={};
+    for(const id of ['reportWorkerSignature','reportApprovalSignature']){
+      pads[id]=signature(fields.querySelector('#'+id));
+      fields.querySelector('[data-clear="'+id+'"]').onclick=()=>pads[id].clear();
+    }
     form.onsubmit=async event=>{
       event.preventDefault();
       const user=editor(),latest=tasks().find(item=>item.id===task.id);
       const description=form.elements.description.value.trim();
       if(!user||latest?.status!=='Realizado'||!latest.approvalSignature||!description)return;
+      const data=new FormData(form),start=data.get('start'),end=data.get('end'),signer=data.get('signer');
+      const approval=pads.reportApprovalSignature,worker=pads.reportWorkerSignature;
+      if(start&&end&&start>end)return notify('La fecha de término no puede ser anterior al inicio.','error');
+      if(Boolean(signer)===approval.isEmpty())return notify('Para reemplazar la autorización, selecciona quién firma y captura su firma.','error');
+      const activityLabels=Object.fromEntries(taskActivities(task).map((item,i)=>[item.id,data.getAll('activity')[i]]));
+      const revision={...latest.deliveryReport,description,activityLabels,materials:data.get('materials'),start,end};
+      if(!worker.isEmpty())revision.workerSignature=worker.data();
+      if(!approval.isEmpty()){revision.authorizationSigner=signer;revision.authorizationSignature=approval.data()}
       const button=form.querySelector('[type=submit]');
       if(button.disabled)return;
       button.disabled=true;
       try{
-        const saved=await DB.savePreventiveTask({...latest,deliveryReport:{...latest.deliveryReport,description},history:[...(latest.history||[]),{action:'Descripción del reporte editada',at:new Date().toISOString(),by:user.usuario}]});
+        const saved=await DB.savePreventiveTask({...latest,deliveryReport:revision,history:[...(latest.history||[]),{action:'Reporte de entrega editado',at:new Date().toISOString(),by:user.usuario}]});
         dialog.close();
         $('#deliveryReportBody').innerHTML=deliveryReportMarkup(saved);
+        const inline=$('.inline-delivery-report');if(inline&&currentTask?.id===saved.id){currentTask=saved;inline.innerHTML=deliveryReportMarkup(saved)}
         render();
         notify(saved._pendingSync?'Reporte guardado en este dispositivo. Pendiente de sincronizar.':'Reporte actualizado correctamente.');
       }catch(error){console.error(error);notify('No se pudo guardar el reporte.','error')}finally{button.disabled=false}
     };
-    dialog.showModal();
   };
   $('#deliveryReportBody').innerHTML=deliveryReportMarkup(task);
   $('#deliveryReportDialog').showModal();
+  if(editing&&!edit.hidden)edit.click();
 }
 
 async function openExecute(id){
@@ -259,7 +279,7 @@ async function openExecute(id){
   const workBlock=`${revisionNotice}<section class="execution-card"><h3><span class="step-number">1</span>Actividades</h3>${taskActivities(currentTask).map(item=>`<label class="execution-check"><input type="checkbox" data-complete="${item.id}" ${(currentTask.completedActivities||[]).includes(item.id)?'checked':''} ${readOnly||canApprove?'disabled':''}><span><strong>${esc(item.label)}</strong><small>${esc(item.frequency||'')}</small></span></label>`).join('')}</section><section class="execution-card"><h3><span class="step-number">2</span>Observaciones generales</h3><textarea id="executionNotes" rows="4" ${readOnly||canApprove?'readonly':''} placeholder="Escribe hallazgos, trabajos realizados o pendientes">${esc(currentTask.executionNotes||'')}</textarea></section><section class="execution-card"><h3><span class="step-number">3</span>Evidencia fotográfica</h3><label class="photo-drop">📷 <strong>Tomar o adjuntar fotografías</strong><span>Máximo 6; se optimizan para usar poco espacio.</span><input id="executionPhotos" type="file" accept="image/*" multiple ${readOnly||canApprove?'disabled':''}></label><div id="executionPhotoPreview" class="photo-preview"></div></section>${canvasBlock('workerSignature','Firma de quien realizó el trabajo',currentTask.workerSignature)}${canApprove||currentTask.approvalSignature?`${canvasBlock('approvalSignature','Firma de autorización',currentTask.approvalSignature,canApprove?'<div class="authorization-field"><label for="authorizationSigner">Quién autoriza</label><select id="authorizationSigner"><option value="">Selecciona quién firma</option><option value="cristina">Arq. Cristina</option><option value="andres">Arq. Andrés</option></select></div>':'')}<section class="execution-card"><h3><span class="step-number">✎</span>Observación de la arquitecta</h3><textarea id="architectObservation" rows="4" placeholder="Escribe la observación o modificación solicitada">${esc(currentTask.architectObservation||'')}</textarea></section>`:''}`;
   const waitingAction=`<button class="btn big ${currentTask.needsMaterials===true?'':'hidden'}" id="requestMaterials">Solicitar materiales</button><button class="btn primary big" id="startTask" ${currentTask.needsMaterials===true&&!currentTask.materialsRequestedAt?'disabled':''}>${currentTask.needsMaterials===true?'Recibí materiales e iniciar tarea':'Enterado e iniciar tarea'}</button>`;
   $('#executeContent').innerHTML=`<div class="execution-summary"><div><small>Predio</small><strong>${esc(currentTask.property)}</strong></div><div><small>Cliente / espacio</small><strong>${esc(currentTask.client||'Área común')}${currentTask.space?` · ${esc(currentTask.space)}`:''}</strong></div><div><small>Estado</small><strong><span class="status ${statusClass(currentTask.status)}">${statusLabel(currentTask.status)}</span></strong>${currentTask.status==='Pendiente'?`<span class="execution-origin">Viene de: ${esc(pendingOrigin(currentTask))}</span>`:''}</div></div><div class="execution-steps">${waiting?waitingBlock:workBlock}</div><div class="execution-actions">${currentTask.status==='Realizado'&&currentTask.approvalSignature?'<button class="btn" id="previewDeliveryReport">Ver reporte de entrega</button>':''}${waiting?waitingAction:''}${inProgress?'<button class="btn big" id="activitiesPending">Faltan actividades</button><button class="btn primary big" id="finishTask">Dar por terminada la tarea</button>':''}${canApprove?'<button class="btn" id="requestChanges">Realizar modificaciones</button><button class="btn primary big" id="approveTask">Manto. validado</button>':''}</div>`;
-  const statusNode=$('#executeContent .execution-summary .status');if(statusNode)statusNode.textContent=statusLabel(currentTask.status);if(currentTask.status==='Realizado')$('#executeContent').insertAdjacentHTML('beforeend',`<section class="validated-report-section"><div class="validated-report-heading"><div><span>🔨 PREVENTIVO VALIDADO</span><h2>Reporte completo del servicio</h2><p>Validado por ${esc(currentTask.approvedBy||'Arq. Cristina')}.</p></div><button class="btn primary" id="openValidatedReport">Abrir / guardar PDF</button></div><article class="delivery-report-sheet inline-delivery-report">${deliveryReportMarkup(currentTask)}</article></section>`);
+  const statusNode=$('#executeContent .execution-summary .status');if(statusNode)statusNode.textContent=statusLabel(currentTask.status);if(currentTask.status==='Realizado')$('#executeContent').insertAdjacentHTML('beforeend',`<section class="validated-report-section"><div class="validated-report-heading"><div><span>🔨 PREVENTIVO VALIDADO</span><h2>Reporte completo del servicio</h2><p>Validado por ${esc(currentTask.approvedBy||'Arq. Cristina')}.</p></div><div>${reportEditor()&&currentTask.approvalSignature?'<button class="btn" id="editValidatedReport">Editar reporte</button>':'' }<button class="btn primary" id="openValidatedReport">Abrir / guardar PDF</button></div></div><article class="delivery-report-sheet inline-delivery-report">${deliveryReportMarkup(currentTask)}</article></section>`);
   let photos=[...(currentTask.photos||[])];const drawPhotos=()=>{if($('#executionPhotoPreview'))$('#executionPhotoPreview').innerHTML=photos.map((src,index)=>`<figure><img src="${src}" alt="Evidencia ${index+1}"><button type="button" data-remove-photo="${index}">×</button></figure>`).join('')};drawPhotos();
   if($('#executionPhotoPreview'))$('#executionPhotoPreview').onclick=event=>{const button=event.target.closest('[data-remove-photo]');if(!button||readOnly||canApprove)return;photos.splice(Number(button.dataset.removePhoto),1);drawPhotos()};
   $('#executionPhotos')?.addEventListener('change',async event=>{for(const file of [...event.target.files].slice(0,6-photos.length)){if(file.type.startsWith('image/'))photos.push(await compress(file))}drawPhotos()});
@@ -267,6 +287,7 @@ async function openExecute(id){
   const collect=()=>({...currentTask,completedActivities:$$('[data-complete]:checked').map(input=>input.dataset.complete),executionNotes:$('#executionNotes')?.value.trim()||currentTask.executionNotes||'',photos,workerSignature:signatures.workerSignature?.isEmpty()?'':signatures.workerSignature?.data()||currentTask.workerSignature||'',approvalSignature:signatures.approvalSignature?.isEmpty()?'':signatures.approvalSignature?.data()||currentTask.approvalSignature||'',architectObservation:$('#architectObservation')?.value.trim()||currentTask.architectObservation||''});
   if($('#previewDeliveryReport'))$('#previewDeliveryReport').onclick=()=>openDeliveryReport(collect());
   if($('#openValidatedReport'))$('#openValidatedReport').onclick=()=>openDeliveryReport(collect());
+  if($('#editValidatedReport'))$('#editValidatedReport').onclick=()=>openDeliveryReport(currentTask,true);
   const refreshMaterialButton=()=>{const yes=$('[name="needsMaterials"]:checked')?.value==='yes';$('#missingMaterialsWrap')?.classList.toggle('hidden',!yes);$('#requestMaterials')?.classList.toggle('hidden',!yes);if($('#startTask')){$('#startTask').textContent=yes?'Recibí materiales e iniciar tarea':'Enterado e iniciar tarea';$('#startTask').disabled=yes&&!currentTask.materialsRequestedAt}};
   $$('[name="needsMaterials"]').forEach(input=>input.onchange=refreshMaterialButton);
   $$('[data-wait-complete]').forEach(input=>input.onchange=async()=>{const completedActivities=$$('[data-wait-complete]:checked').map(item=>item.dataset.waitComplete);currentTask={...currentTask,completedActivities,history:[...(currentTask.history||[]),{action:'Avance del checklist guardado',at:new Date().toISOString(),by:(folderIdentity||session)?.nombre}]};await DB.savePreventiveTask(currentTask);confirmAdvance('El avance del checklist quedó guardado.');render()});
