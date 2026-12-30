@@ -88,6 +88,12 @@
   <dialog id="editDeliveryReportDialog" class="preventive-dialog"><form id="editDeliveryReportForm"><div class="dialog-head"><h2>Editar reporte de entrega</h2></div><div class="pv-form-grid"><label>Descripción general del servicio<textarea name="description" required rows="5"></textarea></label></div><div class="dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">Cancelar</button><button class="btn primary" type="submit">Guardar cambios</button></div></form></dialog>
   <div id="toast" class="toast"></div>
   <style>#todayActivities li.calendar-urgent-row{display:flex;align-items:center;gap:.75rem;padding:.45rem .65rem;overflow-x:auto;white-space:nowrap}#todayActivities .calendar-urgent-row>*{flex:none}</style>
-  <script type="module" src="js/preventivos.js?v=35"></script>
+  <style>
+    .authorization-field{display:grid;gap:6px;margin:0 0 16px;max-width:26rem}
+    .authorization-field label{font-weight:700;color:var(--pv-muted,#785d50)}
+    .authorization-field select{width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--pv-line,#e3cbbb);border-radius:10px;background:#fff;color:inherit;font:inherit;font-weight:600}
+    .authorization-field select:focus-visible{outline:2px solid var(--pv-orange,#d65a00);outline-offset:2px}
+  </style>
+  <script type="module" src="js/preventivos.js?v=36"></script>
 </body>
 </html>
