@@ -176,7 +176,7 @@ function updateSpaces(propertyName,current=''){const spaces=spacesForProperty(pr
 function renderActivityOptions(query=''){
   const chosen=new Set(editingTask?.activities?.map(item=>item.id)||[]),groups=Object.groupBy?Object.groupBy(template.activities,item=>item.category):template.activities.reduce((map,item)=>((map[item.category]??=[]).push(item),map),{}),needle=normalize(query);
   $('#activityOptions').className='activity-options';
-  $('#activityOptions').innerHTML=Object.entries(groups).map(([category,items])=>{const visible=items.filter(item=>!needle||normalize(`${item.label} ${item.system} ${item.frequency}`).includes(needle));if(!visible.length)return'';return `<h3 class="activity-category">${esc(category)}</h3>${visible.map(item=>`<label class="activity-check"><input type="checkbox" name="activity" value="${item.id}" ${chosen.has(item.id)?'checked':''}><span><strong>${esc(item.label)}</strong><small>${esc(item.system)}</small></span><small>${esc(item.frequency)}</small></label>`).join('')}`}).join('');
+  $('#activityOptions').innerHTML=Object.entries(groups).map(([category,items])=>{const visible=items.filter(item=>!needle||normalize(`${item.label} ${item.system} ${item.frequency} ${item.guidance||''}`).includes(needle));if(!visible.length)return'';return `<h3 class="activity-category">${esc(category)}</h3>${visible.map(item=>`<label class="activity-check"><input type="checkbox" name="activity" value="${item.id}" ${chosen.has(item.id)?'checked':''}><span><strong>${esc(item.label)}</strong><small>${esc(item.system)}</small>${item.guidance?`<small>${esc(item.guidance)}</small>`:''}</span><small>${esc(item.frequency)}</small></label>`).join('')}`}).join('');
 }
 
 function openAssignment(propertyName='',task=null){
