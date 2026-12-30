@@ -215,10 +215,34 @@ function deliveryReportMarkup(task){
   const materials=String(task.missingMaterials||'').split(/\n|,/).map(item=>item.trim()).filter(Boolean);
   const photos=Array.from({length:evidenceTotal},(_,index)=>evidence[index]?`<figure><img src="${evidence[index]}" alt="Evidencia fotográfica ${index+1}"><figcaption>Evidencia ${index+1}</figcaption></figure>`:`<figure class="report-photo-placeholder"><span>📷</span><strong>Evidencia ${index+1}</strong><small>Fotografía protegida en el registro</small></figure>`).join('')||'<div class="report-empty-evidence">Sin evidencia fotográfica adjunta.</div>';
   const signatureBlock=(image,name,role)=>`<div class="report-signature">${image?`<img src="${image}" alt="Firma de ${esc(name)}">`:'<span class="report-signature-space"></span>'}<strong>${esc(name||'Pendiente de firma')}</strong><small>${esc(role)}</small></div>`;
-  return `<header class="delivery-report-head"><img src="assets/logo/vallejo-properties.png" alt="Vallejo Properties"><h2>REPORTE DE ENTREGA DE TRABAJO DE MANTENIMIENTO</h2></header><section class="delivery-report-info"><div><b>Ubicación / Predio:</b><span>${esc(task.property)}</span></div><div><b>Fecha:</b><span>${fmtDate(task.finishedAt||task.dueDate)}</span></div><div><b>Responsable del Servicio:</b><span>${esc('Arq. Cristina Sosa Hernández')}</span></div><div><b>Folio preventivo:</b><span>${esc(reportId)}</span></div></section><section class="delivery-maintenance-type"><strong>Tipo de mantenimiento:</strong><span><b>Preventivo</b> X</span><span><b>Correctivo</b></span><span><b>Programado</b></span></section><section class="delivery-report-section"><h3>1. Descripción General del Servicio</h3><p>${esc(task.description||'')}</p></section><section class="delivery-report-section"><h3>2. Actividades Realizadas</h3><ul>${activities.map(item=>`<li>${completed.has(item.id)?'✓':'○'} ${esc(item.label)}</li>`).join('')}</ul></section><section class="delivery-report-section"><h3>3. Materiales solicitados</h3>${materials.length?`<ul>${materials.map(item=>`<li>${esc(item)}</li>`).join('')}</ul>`:'<p>No se solicitaron materiales para esta tarea.</p>'}</section><section class="delivery-report-dates"><h3>4. Fecha del Servicio</h3><div><b>Inicio:</b><span>${fmtDate(task.scheduledDate)}</span><b>Término:</b><span>${fmtDate(task.finishedAt||task.dueDate)}</span></div></section><section class="delivery-report-section"><h3>5. Observaciones Generales</h3><p>${esc(task.executionNotes||task.assignmentNotes||'Sin observaciones adicionales.')}</p></section><section class="delivery-report-section"><h3>6. Evidencia Fotográfica</h3><div class="delivery-report-photos">${photos}</div></section><section class="delivery-report-note"><strong>Nota:</strong><p>Este reporte respalda la ejecución y entrega del servicio conforme a los lineamientos establecidos y podrá usarse como evidencia documental.</p></section><section class="delivery-report-signatures">${signatureBlock(task.workerSignature,task.assignee,'REALIZÓ')}${signatureBlock(task.approvalSignature,'Arq. Cristina Sosa Hernández','RESPONSABLE DEL SERVICIO')}${signatureBlock(task.authorizationSignature,'','AUTORIZÓ')}</section>`;
+  return `<header class="delivery-report-head"><img src="assets/logo/vallejo-properties.png" alt="Vallejo Properties"><h2>REPORTE DE ENTREGA DE TRABAJO DE MANTENIMIENTO</h2></header><section class="delivery-report-info"><div><b>Ubicación / Predio:</b><span>${esc(task.property)}</span></div><div><b>Fecha:</b><span>${fmtDate(task.finishedAt||task.dueDate)}</span></div><div><b>Responsable del Servicio:</b><span>${esc('Arq. Cristina Sosa Hernández')}</span></div><div><b>Folio preventivo:</b><span>${esc(reportId)}</span></div></section><section class="delivery-maintenance-type"><strong>Tipo de mantenimiento:</strong><span><b>Preventivo</b> X</span><span><b>Correctivo</b></span><span><b>Programado</b></span></section><section class="delivery-report-section"><h3>1. Descripción General del Servicio</h3><p>${esc(task.deliveryReport?.description??task.description??'')}</p></section><section class="delivery-report-section"><h3>2. Actividades Realizadas</h3><ul>${activities.map(item=>`<li>${completed.has(item.id)?'✓':'○'} ${esc(task.deliveryReport?.activityLabels?.[item.id]??item.label)}</li>`).join('')}</ul></section><section class="delivery-report-section"><h3>3. Materiales solicitados</h3>${materials.length?`<ul>${materials.map(item=>`<li>${esc(item)}</li>`).join('')}</ul>`:'<p>No se solicitaron materiales para esta tarea.</p>'}</section><section class="delivery-report-dates"><h3>4. Fecha del Servicio</h3><div><b>Inicio:</b><span>${fmtDate(task.scheduledDate)}</span><b>Término:</b><span>${fmtDate(task.finishedAt||task.dueDate)}</span></div></section><section class="delivery-report-section"><h3>5. Evidencia Fotográfica</h3><div class="delivery-report-photos">${photos}</div></section><section class="delivery-report-note"><strong>Nota:</strong><p>Este reporte respalda la ejecución y entrega del servicio conforme a los lineamientos establecidos y podrá usarse como evidencia documental.</p></section><section class="delivery-report-signatures">${signatureBlock(task.workerSignature,task.assignee,'REALIZÓ')}${signatureBlock(task.approvalSignature,'Arq. Cristina Sosa Hernández','RESPONSABLE DEL SERVICIO')}${signatureBlock(task.authorizationSignature,'','AUTORIZÓ')}</section>`;
 }
 
 function openDeliveryReport(task){
+  const edit=$('#editDeliveryReport');
+  const editor=()=>DB.users().find(user=>user.activo&&user.id===folderIdentity?.id&&['andres','cristina','jorge','mantenimiento','admin'].includes(String(user.usuario).toLowerCase()));
+  edit.hidden=!(editor()&&task.status==='Realizado'&&task.approvalSignature);
+  edit.onclick=()=>{
+    const form=$('#editDeliveryReportForm'),dialog=$('#editDeliveryReportDialog');
+    form.elements.description.value=task.deliveryReport?.description??task.description??'';
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const user=editor(),latest=tasks().find(item=>item.id===task.id);
+      const description=form.elements.description.value.trim();
+      if(!user||latest?.status!=='Realizado'||!latest.approvalSignature||!description)return;
+      const button=form.querySelector('[type=submit]');
+      if(button.disabled)return;
+      button.disabled=true;
+      try{
+        const saved=await DB.savePreventiveTask({...latest,deliveryReport:{...latest.deliveryReport,description},history:[...(latest.history||[]),{action:'Descripción del reporte editada',at:new Date().toISOString(),by:user.usuario}]});
+        dialog.close();
+        $('#deliveryReportBody').innerHTML=deliveryReportMarkup(saved);
+        render();
+        notify(saved._pendingSync?'Reporte guardado en este dispositivo. Pendiente de sincronizar.':'Reporte actualizado correctamente.');
+      }catch(error){console.error(error);notify('No se pudo guardar el reporte.','error')}finally{button.disabled=false}
+    };
+    dialog.showModal();
+  };
   $('#deliveryReportBody').innerHTML=deliveryReportMarkup(task);
   $('#deliveryReportDialog').showModal();
 }
